@@ -779,6 +779,7 @@ export async function saveMeterReading(
 // 単価や丸めの設定を後から変えても、確定済みの月の金額は動きません。
 export type ConfirmedAmount = {
   meterReadingContractId: string | null;
+  settlementUnitId: string | null;
   tenantId: string; tenantName: string; rowNo: number; invoiceNo: number; category: CategoryId;
   sourceKind: 'subItem' | 'surcharge'; sourceId: string; sourceName: string; lineItemId: string | null; lineItemName: string | null;
   usage: number; usageUnit: string; unitPrice: number | null; amount: number;
@@ -788,12 +789,13 @@ export type ConfirmedAmount = {
 
 export async function loadConfirmedAmounts(client: SupabaseClient, assetId: string, year: number, month: number): Promise<ConfirmedAmount[]> {
   const { data, error } = await client.from('meter_reading_confirmed_amount')
-    .select('meter_reading_contract_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence')
+    .select('meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence')
     .eq('asset_id', assetId).eq('billing_month', monthStart(year, month))
     .order('tenant_name').order('row_no').order('line_sequence').order('service_month');
   if (error) throw new Error(`確定した金額を読み込めませんでした: ${error.message}`);
   return (data ?? []).map((row) => ({
     meterReadingContractId: row.meter_reading_contract_id,
+    settlementUnitId: row.settlement_lease_contract_unit_id,
     tenantId: row.tenant_id, tenantName: row.tenant_name, rowNo: row.row_no, invoiceNo: row.invoice_number, category: row.category,
     sourceKind: row.source_kind, sourceId: row.source_id, sourceName: row.source_name, lineItemId: row.asset_billing_line_item_id, lineItemName: row.line_item_name,
     usage: Number(row.usage_amount), usageUnit: row.usage_unit ?? '', unitPrice: numberOrNull(row.unit_price), amount: Number(row.amount),
@@ -900,6 +902,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       const showUnitPriceOnInvoice = row.showUnitPriceOnInvoice && (term?.show_unit_price_on_invoice ?? subItem?.show_unit_price_on_invoice) !== false;
       return {
         meterReadingContractId: row.meterReadingContractId,
+        settlementUnitId: row.settlementUnitId,
         tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceName: row.sourceName,
         usage: basic || row.sourceKind === 'surcharge' || !showUsageOnInvoice ? null : row.usage,
         unit: basic || row.sourceKind === 'surcharge' || !showUsageOnInvoice ? '' : row.usageUnit,
@@ -933,6 +936,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       const basic = subItem?.kind === 'basic' || (row.sourceKind === 'subItem' && row.unitPrice === null && !row.usage);
       return {
         meterReadingContractId: row.meterReadingContractId,
+        settlementUnitId: row.settlementUnitId,
         tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceName: row.sourceName,
         usage: basic || row.sourceKind === 'surcharge' || !row.showUsageOnInvoice ? null : row.usage,
         unit: basic || row.sourceKind === 'surcharge' || !row.showUsageOnInvoice ? '' : row.usageUnit,

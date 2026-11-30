@@ -6,6 +6,7 @@ import { buildBtobInvoiceCsv } from './utils/btobInvoiceCsv';
 import { csvHeaders, emptyValues, loadSavedInvoiceSheet, recalcInvoices, saveInvoiceSheet, taxCategories, type InvoiceRow, type InvoiceSheet, type SpotInvoice } from './utils/invoiceSheet';
 import { beginSpotReissue, changeSpotPostingMonth, issueSpot, monthStart } from './utils/spotInvoices';
 import { markDepositInvoicesIssued } from './utils/depositInvoice';
+import { markGuaranteeInvoicesIssued } from './utils/guaranteeInvoice';
 import { assertRevenuePostingReleased } from './utils/revenuePostingLock';
 
 type LineItem = { line_item_name: string; display_name: string | null; billing_charge_type_id: string | null };
@@ -103,6 +104,7 @@ export function SpotInvoicePanel({ propertyId, propertyName, period }: { propert
       const issuedAt = new Date().toISOString(); const next = spots.map((item) => item.id === spot.id ? issueSpot(item, issuedAt) : item);
       if (!await persist(next)) return;
       let depositSyncError = ''; try { await markDepositInvoicesIssued(supabase, [spot.id], issuedAt); } catch (reason) { depositSyncError = reason instanceof Error ? reason.message : '敷金管理表を更新できませんでした。'; }
+      try { await markGuaranteeInvoicesIssued(supabase, [spot.id], issuedAt); } catch (reason) { depositSyncError = reason instanceof Error ? reason.message : '保証委託料管理表を更新できませんでした。'; }
       const url = URL.createObjectURL(new Blob([new Uint8Array(encoded)], { type: 'text/csv;charset=shift_jis' })); const link = document.createElement('a');
       link.href = url; link.download = `BtoB請求書_スポット_${propertyName.replace(/[\\/:*?"<>|]/g, '_')}_${issueMonth.slice(0, 7)}_${spot.id.slice(0, 8)}.csv`;
       document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); setError(depositSyncError); setNotice('CSVに出力し、請求済みにしました。');
@@ -117,7 +119,7 @@ export function SpotInvoicePanel({ propertyId, propertyName, period }: { propert
   const cell = (spot: SpotInvoice, row: InvoiceRow, rowIndex: number, column: number) => {
     const issued = spot.state === 'issued'; const value = invoiceColumns.has(column) ? spot.rows[0]?.values[column] ?? '' : row.values[column];
     if (column === 2) return <div className="invoice-name-subject"><button type="button" className="invoice-company-name" disabled={issued} onClick={() => setEditingSubject((current) => current === spot.id ? '' : spot.id)}>{value}</button>{editingSubject === spot.id && !issued && <div className="invoice-subject-editor"><label>請求書の件名<input value={spot.rows[0]?.values[3] ?? ''} onChange={(event) => updateInvoiceValue(spot.id, 3, event.target.value)} /></label></div>}</div>;
-    if (column === 11) return <div className="invoice-manual-line-cell"><select value={row.values[11]} disabled={issued} onChange={(event) => updateItem(spot.id, row.id, event.target.value)}><option value="">選択してください</option>{items.map((item, index) => { const name = item.display_name || item.line_item_name; return <option key={`${item.line_item_name}:${index}`} value={name}>{name}</option>; })}{row.values[11] && !items.some((item) => (item.display_name || item.line_item_name) === row.values[11]) && <option value={row.values[11]}>{row.values[11]}</option>}</select>{!row.depositId && spot.rows.length > 1 && <button type="button" disabled={issued} onClick={() => deleteLine(spot.id, row.id)}>削除</button>}</div>;
+    if (column === 11) return <div className="invoice-manual-line-cell"><select value={row.values[11]} disabled={issued} onChange={(event) => updateItem(spot.id, row.id, event.target.value)}><option value="">選択してください</option>{items.map((item, index) => { const name = item.display_name || item.line_item_name; return <option key={`${item.line_item_name}:${index}`} value={name}>{name}</option>; })}{row.values[11] && !items.some((item) => (item.display_name || item.line_item_name) === row.values[11]) && <option value={row.values[11]}>{row.values[11]}</option>}</select>{!row.depositId && !row.guaranteeFeeId && spot.rows.length > 1 && <button type="button" disabled={issued} onClick={() => deleteLine(spot.id, row.id)}>削除</button>}</div>;
     if (column === 18) return <select value={row.values[18]} disabled={issued} onChange={(event) => updateRow(spot.id, row.id, column, event.target.value)}>{taxCategories.map((category) => <option key={category}>{category}</option>)}</select>;
     const onChange = (next: string) => invoiceColumns.has(column) ? updateInvoiceValue(spot.id, column, next) : updateRow(spot.id, row.id, column, next);
     return <input value={value} readOnly={calculatedColumns.has(column)} disabled={issued} onChange={(event) => onChange(event.target.value)} aria-label={`${csvHeaders[column]} ${spot.id} ${rowIndex + 1}`} />;

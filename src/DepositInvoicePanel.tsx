@@ -6,7 +6,8 @@ import { monthStart } from './utils/spotInvoices';
 import './AdminDevelopmentPage.css';
 import { depositInvoiceDetail, lateContractFixedCharges } from './utils/lateContractSpotInvoice';
 
-type DepositOption = { tenant_deposit_id: string; amount: number; payment_due_date: string; invoice_record_id: string | null; created_at: string; contract_unit: { lease_start_date: string | null; monthly_rent_amount: number | null; monthly_common_charge_amount: number | null; contract: { tenant_id: string; contract_start_date: string | null; tenant: { tenant_name: string } | null } | null; unit: { unit_code: string; floor_label: string | null; unit_type: string | null } | null } | null };
+type DepositOption = { tenant_deposit_id: string; amount: number; payment_due_date: string; invoice_record_id: string | null; created_at: string; contract_unit: { lease_contract_id: string; lease_start_date: string | null; monthly_rent_amount: number | null; monthly_common_charge_amount: number | null; contract: { tenant_id: string; contract_start_date: string | null; tenant: { tenant_name: string } | null } | null; unit: { unit_code: string; floor_label: string | null; unit_type: string | null } | null } | null };
+type Guarantee = { initial_guarantee_fee_id: string; lease_contract_id: string; fee_amount: number; payment_due_date: string | null };
 type Recipient = { tenant_id: string | null; issue_code: string; invoice_display_name: string | null; recipient_name: string | null; invoice_subject: string | null };
 const blankSheet = (): InvoiceSheet => ({ rows: [], duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
 const dateText = (date: string) => date ? `${Number(date.slice(0, 4))}/${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : '';
@@ -15,6 +16,7 @@ const periodText = (start: string, end: string) => `${dateText(start)}～${dateT
 export function DepositInvoicePanel({ propertyId, propertyName, period, mode, onAdded }: { propertyId: string; propertyName: string; period: BillingPeriod; mode: 'monthly' | 'spot'; onAdded: () => void }) {
   const calendarYear = period.fiscalYear + (period.month <= 3 ? 1 : 0);
   const [deposits, setDeposits] = useState<DepositOption[]>([]);
+  const [guarantees, setGuarantees] = useState<Guarantee[]>([]);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -24,13 +26,14 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
     if (!supabase || !propertyId) return;
     let cancelled = false;
     void Promise.all([
-      supabase.from('tenant_deposit_management').select('tenant_deposit_id,amount,payment_due_date,invoice_record_id,created_at,contract_unit:lease_contract_unit!inner(lease_start_date,monthly_rent_amount,monthly_common_charge_amount,contract:lease_contract(tenant_id,contract_start_date,tenant:tenant_master(tenant_name)),unit:unit_master!inner(unit_code,floor_label,unit_type,asset:asset_master!inner(asset_id)))').not('payment_due_date', 'is', null).is('invoice_record_id', null).eq('contract_unit.unit.asset.asset_id', propertyId),
+      supabase.from('tenant_deposit_management').select('tenant_deposit_id,amount,payment_due_date,invoice_record_id,created_at,contract_unit:lease_contract_unit!inner(lease_contract_id,lease_start_date,monthly_rent_amount,monthly_common_charge_amount,contract:lease_contract(tenant_id,contract_start_date,tenant:tenant_master(tenant_name)),unit:unit_master!inner(unit_code,floor_label,unit_type,asset:asset_master!inner(asset_id)))').not('payment_due_date', 'is', null).is('invoice_record_id', null).eq('contract_unit.unit.asset.asset_id', propertyId),
       supabase.from('billing_code').select('tenant_id,issue_code,invoice_display_name,recipient_name,invoice_subject').eq('property_id', propertyId),
-    ]).then(([depositResult, codeResult]) => {
+      supabase.from('initial_guarantee_fee_management').select('initial_guarantee_fee_id,lease_contract_id,fee_amount,payment_due_date').eq('property_id',propertyId).is('invoice_record_id',null),
+    ]).then(([depositResult, codeResult, guaranteeResult]) => {
       if (cancelled) return;
-      if (depositResult.error || codeResult.error) { setError(depositResult.error?.message ?? codeResult.error?.message ?? '敷金を読み込めませんでした。'); return; }
+      if (depositResult.error || codeResult.error || guaranteeResult.error) { setError(depositResult.error?.message ?? codeResult.error?.message ?? guaranteeResult.error?.message ?? '敷金を読み込めませんでした。'); return; }
       const next = (depositResult.data ?? []) as unknown as DepositOption[];
-      setDeposits(next); setRecipients((codeResult.data ?? []) as Recipient[]);
+      setDeposits(next); setRecipients((codeResult.data ?? []) as Recipient[]); setGuarantees((guaranteeResult.data ?? []) as Guarantee[]);
       setSelectedId((current) => next.some((item) => item.tenant_deposit_id === current) ? current : next[0]?.tenant_deposit_id ?? '');
     });
     return () => { cancelled = true; };
@@ -40,12 +43,16 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
     const deposit = deposits.find((item) => item.tenant_deposit_id === selectedId);
     if (!supabase || !deposit) return;
     const tenantId = deposit.contract_unit?.contract?.tenant_id;
+    const guarantee = guarantees.find((item) => item.lease_contract_id === deposit.contract_unit?.lease_contract_id);
     const recipient = recipients.find((item) => item.tenant_id === tenantId);
     if (!recipient) { setError('請求先コードが未登録です。テナントコード一覧で登録してください。'); return; }
     setBusy(true); setError(''); setNotice('');
     try {
       const { data: billingSetting, error: settingError } = await supabase.from('managed_special_billing_setting').select('invoice_item_1,invoice_item_2,account_code,subaccount_code').eq('kind', 'deposit').single();
       if (settingError || !billingSetting) throw new Error(`敷金の請求・計上設定を読み込めませんでした: ${settingError?.message ?? '設定がありません'}`);
+      const guaranteeSetting = guarantee ? await supabase.from('managed_special_billing_setting').select('invoice_item_1,invoice_item_2,account_code,subaccount_code').eq('kind','guarantee_fee').single() : null;
+      if (guarantee && (guaranteeSetting?.error || !guaranteeSetting?.data)) throw new Error(`保証委託料の計上科目を設定してください: ${guaranteeSetting?.error?.message ?? '設定がありません'}`);
+      if (guarantee && guaranteeSetting?.data?.account_code === '0') throw new Error('初回保証委託料管理表で計上科目コードを設定してください。');
       const saved = await loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month);
       const sheet = saved?.sheet ?? blankSheet();
       if (!saved && mode === 'monthly') throw new Error('先に月次請求書を保存してください。');
@@ -61,6 +68,8 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
       }
       // 参考CSVと同じく、敷金は「その他」・非課税・備考で内容を示します。
       const detail = depositInvoiceDetail(Number(deposit.amount), deposit.contract_unit?.lease_start_date ?? deposit.contract_unit?.contract?.contract_start_date ?? '', '敷金', billingSetting.invoice_item_1, billingSetting.invoice_item_2);
+      const guaranteeDetail = guarantee ? depositInvoiceDetail(Number(guarantee.fee_amount), deposit.contract_unit?.lease_start_date ?? deposit.contract_unit?.contract?.contract_start_date ?? '', '初回保証委託料', guaranteeSetting!.data!.invoice_item_1, guaranteeSetting!.data!.invoice_item_2) : null;
+      if (guaranteeDetail) guaranteeDetail[18] = '不課税';
       const rowId = `deposit:manual:${deposit.tenant_deposit_id}`;
       let invoiceRecordId = rowId;
       let nextSheet: InvoiceSheet;
@@ -70,13 +79,14 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
         const dueDate = source.values[4]?.trim();
         if (dueDate && dueDate !== dateText(deposit.payment_due_date)) throw new Error('月次請求書の入金期限と敷金期日が異なります。スポット発行を選択してください。');
         const row: InvoiceRow = { ...source, id: rowId, values: detail, chargeType: '敷金', depositId: deposit.tenant_deposit_id, postingAccountCode: billingSetting.account_code, postingSubaccountCode: billingSetting.subaccount_code, recurring: undefined };
+        const guaranteeRow: InvoiceRow | null = guarantee && guaranteeDetail ? { ...source, id:`guarantee:manual:${guarantee.initial_guarantee_fee_id}`,values:guaranteeDetail,chargeType:'初回保証委託料',guaranteeFeeId:guarantee.initial_guarantee_fee_id,postingAccountCode:guaranteeSetting!.data!.account_code,postingSubaccountCode:guaranteeSetting!.data!.subaccount_code,recurring:undefined } : null;
         const rows = [...sheet.rows];
         if (!dueDate) {
           const firstIndex = rows.findIndex((item) => item.invoiceKey === source.invoiceKey);
           rows[firstIndex] = { ...rows[firstIndex], values: rows[firstIndex].values.map((value, column) => column === 4 ? dateText(deposit.payment_due_date) : value) };
         }
         const index = rows.reduce((found, item, position) => item.invoiceKey === source.invoiceKey ? position : found, -1);
-        rows.splice(index + 1, 0, row);
+        rows.splice(index + 1, 0, row, ...(guaranteeRow ? [guaranteeRow] : []));
         nextSheet = { ...sheet, rows: recalcInvoices(rows) };
       } else {
         const id = crypto.randomUUID();
@@ -86,6 +96,7 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
         values[3] = recipient.invoice_subject || `${propertyName} 敷金御請求書`;
         values[4] = dateText(deposit.payment_due_date);
         const depositRow: InvoiceRow = { id: rowId, invoiceKey: id, values, chargeType: '敷金', depositId: deposit.tenant_deposit_id, postingAccountCode: billingSetting.account_code, postingSubaccountCode: billingSetting.subaccount_code, tenantId: tenantId ?? '', tenantName: values[2], floor: deposit.contract_unit?.unit?.floor_label ?? '' };
+        const guaranteeRow: InvoiceRow | null = guarantee && guaranteeDetail ? { ...depositRow,id:`guarantee:manual:${guarantee.initial_guarantee_fee_id}`,values:guaranteeDetail,chargeType:'初回保証委託料',depositId:undefined,guaranteeFeeId:guarantee.initial_guarantee_fee_id,postingAccountCode:guaranteeSetting!.data!.account_code,postingSubaccountCode:guaranteeSetting!.data!.subaccount_code } : null;
         const lateCharges = lateContractFixedCharges({
           workflowCreatedAt: deposit.created_at,
           issuedAt: Object.values(sheet.invoiceStatuses ?? {}).map((status) => status.issuedAt),
@@ -102,7 +113,7 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
           fixedValues[20] = `※${dateText(charge.periodStart)}～契約`;
           return { ...depositRow, id: `${id}:late-fixed:${index}`, values: fixedValues, chargeType: charge.name, depositId: undefined, postingAccountCode: undefined, postingSubaccountCode: undefined };
         });
-        const spot: SpotInvoice = { id, postingMonth: monthStart(calendarYear, period.month), createdAt: new Date().toISOString(), state: 'draft', rows: recalcInvoices([...fixedRows, depositRow]) };
+        const spot: SpotInvoice = { id, postingMonth: monthStart(calendarYear, period.month), createdAt: new Date().toISOString(), state: 'draft', rows: recalcInvoices([...fixedRows, depositRow, ...(guaranteeRow ? [guaranteeRow] : [])]) };
         nextSheet = { ...sheet, spotInvoices: [...(sheet.spotInvoices ?? []), spot] };
         invoiceRecordId = id;
       }
@@ -110,6 +121,12 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
       const { data: updated, error: updateError } = await supabase.from('tenant_deposit_management').update({ invoice_method: mode, invoice_month: monthStart(calendarYear, period.month), invoice_record_id: invoiceRecordId }).eq('tenant_deposit_id', deposit.tenant_deposit_id).is('invoice_record_id', null).select('tenant_deposit_id');
       if (updateError) throw new Error(`請求書に追加しましたが、敷金管理表の更新に失敗しました: ${updateError.message}`);
       if (!updated?.length) throw new Error('請求書に追加しましたが、敷金管理表が既に更新されています。画面を再読み込みして確認してください。');
+      if (guarantee) {
+        const guaranteeRecordId = mode === 'spot' ? invoiceRecordId : `guarantee:manual:${guarantee.initial_guarantee_fee_id}`;
+        const { error: guaranteeError } = await supabase.from('initial_guarantee_fee_management').update({ invoice_month:monthStart(calendarYear,period.month),invoice_record_id:guaranteeRecordId }).eq('initial_guarantee_fee_id',guarantee.initial_guarantee_fee_id).is('invoice_record_id',null);
+        if (guaranteeError) throw new Error(`請求書に追加しましたが、保証委託料管理表の更新に失敗しました: ${guaranteeError.message}`);
+        setGuarantees((current) => current.filter((item) => item.initial_guarantee_fee_id !== guarantee.initial_guarantee_fee_id));
+      }
       setDeposits((current) => current.filter((item) => item.tenant_deposit_id !== selectedId));
       setNotice(mode === 'monthly' ? '月次請求書に敷金を追加しました。' : '敷金と、月次発行に間に合わなかった固定費のスポット請求書を作成しました。');
       onAdded();

@@ -57,6 +57,10 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
   const [billingError, setBillingError] = useState('');
   const [savingBillingTerms, setSavingBillingTerms] = useState(false);
   const [billingUnitsEnabled, setBillingUnitsEnabled] = useState(false);
+  const [mainContractId, setMainContractId] = useState('');
+  const [crossBillingDraft, setCrossBillingDraft] = useState(false);
+  const [mainContractOptions, setMainContractOptions] = useState<Array<{ id: string; label: string }>>([]);
+  const [savingMainContract, setSavingMainContract] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -194,6 +198,45 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
     void loadBilling();
     return () => { cancelled = true; };
   }, [detail?.contract.lease_contract_id]);
+
+  useEffect(() => {
+    const source = detail?.contract;
+    if (!source?.lease_contract_id || !supabase) { setMainContractId(''); setCrossBillingDraft(false); setMainContractOptions([]); return; }
+    const client = supabase;
+    let cancelled = false;
+    const load = async () => {
+      const [link, contracts] = await Promise.all([
+        client.from('lease_contract_cross_asset_billing').select('main_lease_contract_id').eq('lease_contract_id', source.lease_contract_id).maybeSingle(),
+        client.from('lease_contract').select('lease_contract_id,lease_contract_unit(unit:unit_master(property_id,unit_code,unit_type))').eq('tenant_id', source.tenant_id),
+      ]);
+      if (link.error || contracts.error) throw link.error || contracts.error;
+      const options: Array<{ id: string; label: string }> = [];
+      for (const candidate of contracts.data ?? []) {
+        if (candidate.lease_contract_id === source.lease_contract_id) continue;
+        const units = candidate.lease_contract_unit as unknown as Array<{ unit: { property_id: string; unit_code: string; unit_type: string } | null }>;
+        for (const entry of units ?? []) {
+          if (!entry.unit || entry.unit.property_id === source.property_id) continue;
+          const property = properties.find((item) => item.propertyId === entry.unit!.property_id);
+          options.push({ id: candidate.lease_contract_id, label: `${property?.shortName || property?.propertyName || '別ビル'}・${entry.unit.unit_code}` });
+          break;
+        }
+      }
+      if (!cancelled) { setMainContractId(link.data?.main_lease_contract_id ?? ''); setCrossBillingDraft(Boolean(link.data?.main_lease_contract_id)); setMainContractOptions(options); }
+    };
+    void load().catch((reason) => { if (!cancelled) setBillingError(reason instanceof Error ? reason.message : '主契約を読み込めませんでした'); });
+    return () => { cancelled = true; };
+  }, [detail?.contract.lease_contract_id, detail?.contract.tenant_id, detail?.contract.property_id, properties]);
+
+  const updateMainContract = async (id: string) => {
+    if (!supabase || !detail?.contract.lease_contract_id || !canEditBillingTerms || savingMainContract) return;
+    setSavingMainContract(true); setBillingError('');
+    const { error: saveError } = await supabase.rpc('set_lease_contract_cross_asset_billing', {
+      p_lease_contract_id: detail.contract.lease_contract_id, p_main_lease_contract_id: id || null,
+    });
+    setSavingMainContract(false);
+    if (saveError) setBillingError(`主契約への請求紐づけを保存できませんでした: ${saveError.message}`);
+    else { setMainContractId(id); setCrossBillingDraft(Boolean(id)); }
+  };
 
   const updateBillingTerms = async (patch: Partial<BillingTerms>) => {
     const leaseContractId = detail?.contract.lease_contract_id;
@@ -358,6 +401,16 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
             </div>
           </div>;
         })()}
+
+        <div className="contract-information-section-heading"><div><h3>他ビルの主契約と請求を紐づける</h3></div></div>
+        <p className="contract-information-notice muted">この契約の請求書を、同じテナントの別ビルにある主契約の請求書へまとめます。</p>
+        <label className="billing-terms-check"><input type="checkbox" checked={crossBillingDraft} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => { if (event.target.checked) setCrossBillingDraft(true); else void updateMainContract(''); }} />他ビルの主契約と一緒に請求する</label>
+        {crossBillingDraft && <label className="billing-terms-field">主契約ビル・契約
+            <select value={mainContractId} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => void updateMainContract(event.target.value)}>
+              <option value="">主契約を選択してください</option>
+              {mainContractOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </label>}
 
         <ContractBillingUnitsSection leaseContractId={contract.lease_contract_id} propertyId={propertyId} canEdit={canEditBillingTerms} onEnabledChange={setBillingUnitsEnabled} />
         {!billingUnitsEnabled && selectedLeaseContractUnitId && propertyId && <ContractUtilityPricesSection leaseContractUnitId={selectedLeaseContractUnitId} propertyId={propertyId} canEdit={canEditBillingTerms} />}

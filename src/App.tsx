@@ -16,6 +16,7 @@ import { AdminConsoleHomePage, AdminConsoleLayout } from './AdminConsolePage';
 import { AdminDevelopmentHomePage, AdminDevelopmentFeaturePage } from './AdminDevelopmentPage';
 import { AdminOperationalRecordsPage } from './AdminOperationalRecordsPage';
 import { DepositManagementPage } from './DepositManagementPage';
+import { GuaranteeFeeManagementPage } from './GuaranteeFeeManagementPage';
 import { UserFeedbackWidget } from './UserFeedbackWidget';
 import { RouteLoadingFallback } from './RouteLoadingFallback';
 
@@ -34,8 +35,9 @@ const ParkingPage = lazy(() => import('./ParkingPage').then((module) => ({ defau
 const ParkingFeeCleanupPage = lazy(() => import('./ParkingFeeCleanupPage').then((module) => ({ default: module.ParkingFeeCleanupPage })));
 const ContractBillingBulkPage = lazy(() => import('./ContractBillingBulkPage').then((module) => ({ default: module.ContractBillingBulkPage })));
 const SchemaExplorerPage = lazy(() => import('./SchemaExplorerPage').then((module) => ({ default: module.SchemaExplorerPage })));
-const AssetManagementPage = lazy(() => import('./AssetManagementPage').then((module) => ({ default: module.AssetManagementPage })));
 const AssetRegistrationPage = lazy(() => import('./AssetRegistrationPage').then((module) => ({ default: module.AssetRegistrationPage })));
+const VendingMachineManagementPage = lazy(() => import('./VendingMachineManagementPage').then((module) => ({ default: module.VendingMachineManagementPage })));
+const UtilityTrendPage = lazy(() => import('./UtilityTrendPage').then((module) => ({ default: module.UtilityTrendPage })));
 const TenantBillingSettingsPage = lazy(() => import('./TenantBillingSettingsPage').then((module) => ({ default: module.TenantBillingSettingsPage })));
 const ContractInformationPage = lazy(() => import('./ContractInformationPage').then((module) => ({ default: module.ContractInformationPage })));
 const CaseProgressMigrationPage = lazy(() => import('./CaseProgressMigrationPage').then((module) => ({ default: module.CaseProgressMigrationPage })));
@@ -175,6 +177,7 @@ function App() {
             <Route path="/billing-codes" element={<TenantBillingPage canEdit={profile?.role !== 'viewer'} canManageSettings={profile?.role === 'admin'} />} />
             <Route path="/parking" element={<ParkingPage canManage={profile?.role === 'admin' || profile?.role === 'manager'} />} />
             <Route path="/change-requests" element={<ChangeRequestWorkbenchPage role={profile?.role ?? 'viewer'} />} />
+            <Route path="/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
             <Route path="/appsuite-sync" element={<AppsuiteSyncPage isAdmin={profile?.role === 'admin'} />} />
             <Route path="/approval-inventory" element={<ApprovalInventoryPage />} />
             <Route path="/leasing-map" element={<LeasingMapPage />} />
@@ -188,12 +191,16 @@ function App() {
             <Route path="/admin-console" element={<AdminConsoleHomePage />} />
             <Route path="/admin/development" element={<AdminDevelopmentHomePage />} />
             <Route path="/admin/development/deposits" element={<DepositManagementPage />} />
+            <Route path="/admin/development/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
             <Route path="/admin/development/brokerage-fees" element={<AdminDevelopmentFeaturePage feature="brokerage-fees" />} />
             <Route path="/admin/development/garage-certificates" element={<AdminOperationalRecordsPage kind="garage" userId={session?.user.id ?? ''} userName={profile?.employee?.employee_name ?? profile?.email ?? ''} />} />
             <Route path="/admin/development/security-cards" element={<AdminOperationalRecordsPage kind="card" userId={session?.user.id ?? ''} userName={profile?.employee?.employee_name ?? profile?.email ?? ''} />} />
             <Route path="/accounts" element={<AccountManagementPage currentUserId={session?.user.id ?? ''} />} />
             <Route path="/admin/assets" element={<AssetRegistrationPage />} />
-            <Route path="/settings/assets" element={<AssetManagementPage />} />
+            <Route path="/admin/development/vending-machines" element={<VendingMachineManagementPage />} />
+            <Route path="/admin/development/utility-trends" element={<UtilityTrendPage />} />
+            <Route path="/admin/vending-machines" element={<Navigate to="/admin/development/vending-machines" replace />} />
+            <Route path="/settings/assets" element={<Navigate to="/admin/assets" replace />} />
             <Route path="/settings/tenant-billing" element={<TenantBillingSettingsPage />} />
             <Route path="/admin/schema-explorer" element={<SchemaExplorerPage />} />
             <Route path="/admin/case-progress-migration" element={<CaseProgressMigrationPage />} />
@@ -295,7 +302,7 @@ function PortalLayout({ profile, onSignOut }: { profile: UserProfile; onSignOut:
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem('sidebar-pinned') !== 'false');
-  const pageTitle = location.pathname === '/case-progress-migration' ? '案件移行検証' : location.pathname === '/property-profitability' ? '物件別収益分析' : location.pathname === '/approval-inventory' ? '稟議の棚卸し' : location.pathname === '/appsuite-sync' ? 'AppSuite同期' : location.pathname === '/change-requests' ? '対応依頼' : location.pathname === '/admin/parking-fee-cleanup' ? '駐車料金一括整備' : location.pathname === '/admin/contract-billing-bulk' ? '請求条件一括設定' : location.pathname === '/admin/schema-explorer' ? 'スキーマ探索' : location.pathname === '/admin/case-progress-migration' ? '案件移行検証' : location.pathname === '/settings/assets' ? 'アセット設定' : location.pathname === '/settings/tenant-billing' ? 'テナント請求設定' : location.pathname === '/contracts' ? '契約業務フロー' : location.pathname.startsWith('/contract-documents') || location.pathname.endsWith('/document') ? '契約書作成' : location.pathname === '/accounts' ? 'アカウント管理' : location.pathname === '/billing-codes' ? 'テナント請求' : location.pathname === '/contract-information' ? '契約情報' : location.pathname === '/procurement' ? '発注・請求・支払管理' : location.pathname === '/financial' ? '収支管理' : location.pathname === '/rent-roll' ? 'レントロール' : location.pathname === '/parking' ? '駐車場・駐輪場台帳' : location.pathname === '/leasing-map' ? 'リーシング図面' : 'ダッシュボード';
+  const pageTitle = location.pathname === '/case-progress-migration' ? '案件移行検証' : location.pathname === '/property-profitability' ? '物件別収益分析' : location.pathname === '/approval-inventory' ? '稟議の棚卸し' : location.pathname === '/appsuite-sync' ? 'AppSuite同期' : location.pathname === '/change-requests' ? '対応依頼' : location.pathname === '/guarantee-fees' ? '初回保証委託料管理' : location.pathname === '/admin/parking-fee-cleanup' ? '駐車料金一括整備' : location.pathname === '/admin/contract-billing-bulk' ? '請求条件一括設定' : location.pathname === '/admin/schema-explorer' ? 'スキーマ探索' : location.pathname === '/admin/case-progress-migration' ? '案件移行検証' : location.pathname === '/settings/assets' ? 'アセット設定' : location.pathname === '/settings/tenant-billing' ? 'テナント請求設定' : location.pathname === '/contracts' ? '契約業務フロー' : location.pathname.startsWith('/contract-documents') || location.pathname.endsWith('/document') ? '契約書作成' : location.pathname === '/accounts' ? 'アカウント管理' : location.pathname === '/billing-codes' ? 'テナント請求' : location.pathname === '/contract-information' ? '契約情報' : location.pathname === '/procurement' ? '発注・請求・支払管理' : location.pathname === '/financial' ? '収支管理' : location.pathname === '/rent-roll' ? 'レントロール' : location.pathname === '/parking' ? '駐車場・駐輪場台帳' : location.pathname === '/leasing-map' ? 'リーシング図面' : 'ダッシュボード';
   const logout = async () => { await onSignOut(); navigate('/login', { replace: true }); };
   const userName = profile.employee?.employee_name ?? profile.email;
   const canEditContractBillingTerms = profile.role === 'admin' || profile.employee?.department?.department_name === '総務経理部';

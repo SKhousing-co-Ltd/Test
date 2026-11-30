@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRevenueEntries, mirokuHeaders, renderRevenueCsv, type PostingSource, type RevenueAccount } from './revenuePostingCsv.ts';
+import { buildRevenueEntries, consolidateRevenueRows, mirokuHeaders, renderRevenueCsv, type PostingSource, type RevenueAccount } from './revenuePostingCsv.ts';
 import { emptyValues, type InvoiceRow, type InvoiceSheet } from './invoiceSheet.ts';
 
 const accounts: RevenueAccount[] = [{ charge_type_name: '賃料', is_fixed_charge: true, revenue_account_code: '4100', revenue_subaccount_code: '1' }];
@@ -28,10 +28,21 @@ test('翌月分は請求時の前受金と翌月の売上振替を同時出力�
     { date: '2026/12/01', debit: '3160', credit: '4100', sub: '1', amount: 11000, immediate: true },
   ]);
 });
+test('保存済みの請求対象期間がスラッシュ区切りでも正しい計上月へ出力する', () => {
+  const entries = buildRevenueEntries(source(10000, '2026/12/01', '2026/12/31'), accounts);
+  assert.deepEqual(entries.map((entry) => entry.postingMonth), ['2026-11-01', '2026-12-01']);
+  assert.equal(entries[1].cells[0], '2026/12/01');
+});
 test('請求日の仕訳には実際の発行日を使い、振替は対象月1日とする', () => {
   const input = source(10000, '2026-12-01', '2026-12-31'); input.issuedOn = '2026-11-15';
   const entries = buildRevenueEntries(input, accounts);
   assert.equal(entries[0].cells[0], '2026/11/15'); assert.equal(entries[1].cells[0], '2026/12/01');
+});
+test('前月発行の請求書は売上計上CSVで請求対象月1日を使う', () => {
+  const input = source(10000, '2026-12-01', '2026-12-31'); input.issuedOn = '2026-10-20';
+  const entries = buildRevenueEntries(input, accounts);
+  assert.equal(entries[0].cells[0], '2026/11/01');
+  assert.equal(entries[1].cells[0], '2026/12/01');
 });
 test('前月分の固定費は前月末に先行計上し、請求日に同額を戻す', () => {
   assert.deepEqual(simplified(buildRevenueEntries(source(10000, '2026-10-01', '2026-10-31'), accounts)), [
@@ -52,7 +63,7 @@ test('年払いの税抜・消費税・税込端数は初月で調整し、後�
   const entries = buildRevenueEntries(source(100001, '2026-12-01', '2027-11-30'), accounts);
   assert.equal(entries.length, 13); assert.equal(entries[0].immediate, true);
   assert.equal(entries[1].cells[0], '2026/12/01'); assert.equal(entries[1].cells[9], '9175'); assert.equal(entries[1].immediate, false);
-  assert.equal(entries[2].cells[9], '9166'); assert.equal(entries[12].cells[0], '2027/11/01');
+  assert.equal(entries[2].cells[9], '9166'); assert.equal(entries[2].immediate, false); assert.equal(entries[12].cells[0], '2027/11/01');
   assert.equal(entries.slice(1).reduce((sum, row) => sum + Number(row.cells[9]), 0), 110001);
 });
 test('敷金は管理表の貸方科目を使い前受金・賃貸売上にしない', () => {
@@ -60,4 +71,33 @@ test('敷金は管理表の貸方科目を使い前受金・賃貸売上にし�
   input.rows[0].depositId = 'deposit-1'; input.rows[0].postingAccountCode = '3600'; input.rows[0].postingSubaccountCode = '';
   const rows = buildRevenueEntries(input, accounts);
   assert.equal(rows.length, 1); assert.equal(rows[0].cells[12], '3600'); assert.equal(rows[0].cells[9], '75000');
+});
+test('仕訳を日付順・請求明細のテナント順に並べ、同じ科目は合算する', () => {
+  const rent = buildRevenueEntries(source(10000, '2026-11-01', '2026-11-30'), accounts)[0].cells;
+  const common = [...rent]; common[9] = '2200'; common[20] = '2200'; common[22] = '日本橋 テストテナント 共益費';
+  const other = [...rent]; other[4] = '1402'; other[15] = '1402'; other[9] = '3300'; other[20] = '3300';
+  const earlier = [...rent]; earlier[0] = '2026/10/31'; earlier[9] = '500'; earlier[20] = '500';
+  const rows = consolidateRevenueRows([other, rent, common, earlier], '日本橋', [{ code: '1401', tenantName: 'テストテナント' }, { code: '1402', tenantName: '別テナント' }]);
+  assert.deepEqual(rows.map((row) => [row[0], row[4], row[9], row[22]]), [
+    ['2026/10/31', '1401', '500', '日本橋 テストテナント'],
+    ['2026/11/01', '1401', '13200', '日本橋 テストテナント'],
+    ['2026/11/01', '1402', '3300', '日本橋 別テナント'],
+  ]);
+});
+test('契約が翌月分なら前月分の変動費も翌月分として計上する', () => {
+  const input = source(10000, '2026-10-01', '2026-10-31');
+  input.contractPeriod = { period_month_offset: 1, is_annual_billing: false, annual_billing_month: null, annual_start_offset: null };
+  input.rows[0].values[2] = '株式会社テストテナント㈲';
+  const variableValues = emptyValues(); variableValues[1] = '1401'; variableValues[2] = '株式会社テストテナント㈲'; variableValues[11] = '電気代'; variableValues[15] = '2000'; variableValues[18] = '課税';
+  input.rows.push({ id: 'row-2', invoiceKey: 'invoice-1', values: variableValues, chargeType: '電気代', tenantId: 'tenant-1', tenantName: '株式会社テストテナント㈲', floor: '1F' });
+  input.sheet.periodPatternByRow['row-2'] = 'period-2';
+  input.sheet.periodRangeByPattern['period-2'] = { start: '2026-10-01', end: '2026-10-31' };
+  const rows = buildRevenueEntries(input, [...accounts, { charge_type_name: '電気代', is_fixed_charge: false, revenue_account_code: '4100', revenue_subaccount_code: '1' }]);
+  assert.deepEqual(rows.map((row) => [row.cells[0], row.cells[1], row.cells[12]]), [
+    ['2026/11/01', '1530', '3160'], ['2026/12/01', '3160', '4100'],
+    ['2026/11/01', '1530', '3160'], ['2026/12/01', '3160', '4100'],
+  ]);
+  assert.ok(rows.every((row) => row.cells[22] === '日本橋 テストテナント'));
+  const consolidated = consolidateRevenueRows(rows.map((row) => row.cells), '日本橋', [{ code: '1401', tenantName: '株式会社テストテナント㈲' }]);
+  assert.deepEqual(consolidated.map((row) => [row[0], row[9]]), [['2026/11/01', '13200'], ['2026/12/01', '13200']]);
 });

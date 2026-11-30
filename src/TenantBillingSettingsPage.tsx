@@ -1,5 +1,6 @@
-import { useEffect, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
+import { AssetTenantBillingSettings } from './AssetTenantBillingSettings';
 import "./TenantBillingSettingsPage.css";
 
 type ChargeType = {
@@ -62,6 +63,7 @@ const move = (items: ChargeType[], sourceId: string, targetId: string) => {
 };
 
 export function TenantBillingSettingsPage() {
+  const [tab, setTab] = useState<'types' | 'assets'>('types');
   const [chargeTypes, setChargeTypes] = useState<ChargeType[]>([]);
   const [chargeTypeName, setChargeTypeName] = useState("");
   const [utilityKind, setUtilityKind] =
@@ -71,6 +73,9 @@ export function TenantBillingSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
   const [savingTypeId, setSavingTypeId] = useState("");
+  const chargeTypesRef = useRef(chargeTypes);
+  const revenueTimers = useRef<Record<string, number>>({});
+  chargeTypesRef.current = chargeTypes;
   const saveLocal = (types: ChargeType[]) => {
     localStorage.setItem(localTypesKey, JSON.stringify(types));
     setChargeTypes(types);
@@ -163,7 +168,7 @@ export function TenantBillingSettingsPage() {
       setNotice("請求種別の並び順を保存できませんでした。");
   };
   const saveRevenueSetting = async (type: ChargeType) => {
-    if (!isDatabaseAvailable || !supabase) { saveLocal(chargeTypes); setNotice("会計設定をローカルに保存しました。"); return; }
+    if (!isDatabaseAvailable || !supabase) { saveLocal(chargeTypesRef.current); setNotice("会計設定をローカルに保存しました。"); return; }
     if (type.charge_type_name !== "その他" && !/^\d+$/.test(type.revenue_account_code ?? "")) { setNotice("売上科目コードは数字で入力してください。"); return; }
     if (type.revenue_subaccount_code && !/^\d+$/.test(type.revenue_subaccount_code)) { setNotice("補助科目コードは数字で入力してください。"); return; }
     setSavingTypeId(type.billing_charge_type_id);
@@ -171,7 +176,13 @@ export function TenantBillingSettingsPage() {
     setSavingTypeId("");
     setNotice(error ? `会計設定を保存できませんでした: ${error.message}` : `${type.charge_type_name}の会計設定を保存しました。`);
   };
-  const updateRevenueDraft = (id: string, patch: Partial<ChargeType>) => setChargeTypes((current) => current.map((type) => type.billing_charge_type_id === id ? { ...type, ...patch } : type));
+  const updateRevenueDraft = (id: string, patch: Partial<ChargeType>) => {
+    const next = chargeTypesRef.current.map((type) => type.billing_charge_type_id === id ? { ...type, ...patch } : type);
+    chargeTypesRef.current = next; setChargeTypes(next);
+    if (revenueTimers.current[id]) window.clearTimeout(revenueTimers.current[id]);
+    const changed = next.find((type) => type.billing_charge_type_id === id);
+    if (changed) revenueTimers.current[id] = window.setTimeout(() => { void saveRevenueSetting(changed); }, 500);
+  };
   const deleteChargeType = async (type: ChargeType) => {
     if (isDatabaseAvailable && supabase) {
       const { error } = await supabase
@@ -199,11 +210,11 @@ export function TenantBillingSettingsPage() {
         <div>
           <p className="section-kicker">SETTINGS</p>
           <h2>テナント請求設定</h2>
-          <p>
-            テナント請求で共通利用する請求種別を管理します。明細項目は各物件の「請求設定」で登録します。
-          </p>
+          <p>請求種別と、ビルごとの請求担当者・一次確認者・発行日を設定します。</p>
         </div>
       </section>
+      <nav className="tenant-billing-settings-tabs" aria-label="テナント請求設定"><button type="button" className={tab === 'types' ? 'active' : ''} onClick={() => setTab('types')}>請求種別</button><button type="button" className={tab === 'assets' ? 'active' : ''} onClick={() => setTab('assets')}>ビルごとの請求設定</button></nav>
+      {tab === 'assets' ? <AssetTenantBillingSettings /> : <>
       {!isDatabaseAvailable && !loading && (
         <p className="tenant-billing-settings-notice">
           現在はローカル表示用の仮データです。データベース移行後は組織共通の設定として保存されます。
@@ -315,7 +326,7 @@ export function TenantBillingSettingsPage() {
                         <span>{type.is_active ? "有効" : "無効"}</span>
                       </td>
                       <td>
-                        <button type="button" className="tenant-billing-save" disabled={savingTypeId === type.billing_charge_type_id} onClick={() => void saveRevenueSetting(type)}>保存</button>
+                        {savingTypeId === type.billing_charge_type_id && <small>保存中…</small>}
                         <button
                           type="button"
                           className="tenant-billing-delete"
@@ -332,6 +343,7 @@ export function TenantBillingSettingsPage() {
           </div>
         </section>
       </div>
+      </>}
     </section>
   );
 }

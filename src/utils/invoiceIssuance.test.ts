@@ -28,3 +28,10 @@ test('再発行は指定した請求書だけ解除し、件名の接頭辞を�
   assert.equal(beginInvoiceReissue(reissuing, 'a').rows[0].values[3], '【再発行】通常');
   assert.deepEqual(exportableInvoiceKeys(markInvoicesIssued(reissuing, ['a'], '2026-11-25T00:00:00Z')), []);
 });
+
+test('別ビルの主契約で発行する明細は元ビルのCSVへ含めない', () => {
+  const source = sheet();
+  source.rows = [{ ...source.rows[0], billedByAssetId: 'north' }, source.rows[1]];
+  assert.deepEqual(exportableInvoiceKeys(source), ['b']);
+  assert.deepEqual(rowsForInvoiceKeys(source.rows, ['a', 'b']).map((item) => item.invoiceKey), ['b']);
+});

@@ -413,6 +413,7 @@ export type TenantResult = ReturnType<typeof calculateTenant>;
 // invoiceNo は、請求書分割設定で区画ごとに分けているテナントの、何番目の請求書に載せるかです。
 export type MeterInvoiceLine = {
   meterReadingContractId?: string | null;
+  settlementUnitId?: string | null;
   tenantId: string; tenantName: string; invoiceNo: number; category: CategoryId; lineItemId: string | null; sourceName: string;
   usage: number | null; unit: string; unitPrice: number | null; amount: number; periodPatternId: string;
   // 単価は、同じ請求明細にまとめる全行が検針計算で、かつ同一単価の場合だけ表示します。

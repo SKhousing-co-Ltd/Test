@@ -1,1 +1,17 @@
-.managed-billing-settings{margin:18px 0;padding:18px;border:1px solid #315576;border-radius:9px;background:#0c2848;color:#dceaf6}.managed-billing-settings h2{margin:0 0 5px;font-size:17px;color:#fff}.managed-billing-settings p{margin:0 0 12px;font-size:12px}.managed-billing-settings form{display:flex;align-items:end;gap:10px;flex-wrap:wrap}.managed-billing-settings label{display:grid;gap:5px;font-size:12px;font-weight:700}.managed-billing-settings input{min-width:140px;max-width:220px;padding:9px;border:1px solid #9caec1;border-radius:5px}.managed-billing-settings button{padding:10px 14px;border:0;border-radius:5px;background:#2876bd;color:#fff;cursor:pointer}.managed-billing-settings button:disabled{opacity:.5;cursor:default}.managed-billing-settings .managed-billing-message{margin:10px 0 0;color:#a8d8e3}
+.managed-billing-settings-action{display:flex;justify-content:flex-end;align-items:center;gap:12px;flex-wrap:wrap;margin:18px 0}
+.managed-billing-settings-action button,.managed-billing-settings footer button{padding:10px 16px;border:0;border-radius:6px;background:#2876bd;color:#fff;font-weight:700;cursor:pointer}
+.managed-billing-settings-action button:disabled,.managed-billing-settings button:disabled{opacity:.5;cursor:default}
+.managed-billing-settings-action span{font-size:13px;color:#a8d8e3}
+.managed-billing-settings-backdrop{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:rgba(0,13,34,.72)}
+.managed-billing-settings{width:min(100%,620px);max-height:calc(100vh - 40px);overflow:auto;box-sizing:border-box;padding:24px;border:1px solid #527597;border-radius:12px;background:#102c4d;color:#e9f2fa;box-shadow:0 24px 70px rgba(0,0,0,.35)}
+.managed-billing-settings header{display:flex;justify-content:space-between;gap:18px;align-items:start;margin-bottom:22px}
+.managed-billing-settings h2{margin:0 0 7px;color:#fff;font-size:21px}
+.managed-billing-settings p{margin:0;font-size:13px;line-height:1.6}
+.managed-billing-settings .managed-billing-settings-close{padding:0 5px;border:0;background:transparent;color:#fff;font-size:25px;cursor:pointer}
+.managed-billing-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.managed-billing-settings label{display:grid;gap:7px;font-size:13px;font-weight:700}
+.managed-billing-settings input{width:100%;min-width:0;box-sizing:border-box;padding:10px;border:1px solid #a6b6c7;border-radius:6px;background:#fff;color:#15263a;font:inherit}
+.managed-billing-settings footer{display:flex;justify-content:flex-end;gap:10px;margin-top:24px}
+.managed-billing-settings footer button.secondary{border:1px solid #7392af;background:transparent}
+.managed-billing-settings .managed-billing-message{margin-top:14px;color:#ffb0ad}
+@media(max-width:560px){.managed-billing-settings-fields{grid-template-columns:1fr}.managed-billing-settings{padding:18px}}

@@ -3,7 +3,7 @@ import type { InvoiceRow, InvoiceSheet } from './invoiceSheet.ts';
 export const reissuePrefix = '【再発行】';
 
 export function exportableInvoiceKeys(sheet: InvoiceSheet): string[] {
-  return [...new Set(sheet.rows.map((row) => row.invoiceKey))].filter((key) => !sheet.invoiceStatuses?.[key] || sheet.invoiceStatuses[key].state === 'reissuing');
+  return [...new Set(sheet.rows.filter((row) => !row.billedByAssetId).map((row) => row.invoiceKey))].filter((key) => !sheet.invoiceStatuses?.[key] || sheet.invoiceStatuses[key].state === 'reissuing');
 }
 
 export function beginInvoiceReissue(sheet: InvoiceSheet, invoiceKey: string): InvoiceSheet {
@@ -31,5 +31,5 @@ export function markInvoicesIssued(sheet: InvoiceSheet, keys: string[], issuedAt
 
 export function rowsForInvoiceKeys(rows: InvoiceRow[], keys: string[]): InvoiceRow[] {
   const included = new Set(keys);
-  return rows.filter((row) => included.has(row.invoiceKey));
+  return rows.filter((row) => included.has(row.invoiceKey) && !row.billedByAssetId);
 }

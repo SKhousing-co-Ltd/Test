@@ -1,4 +1,11 @@
 .tenant-billing-settings { display: grid; gap: 16px; }
+.tenant-billing-settings-tabs { display: flex; gap: 8px; border-bottom: 1px solid #d9e3ee; }
+.tenant-billing-settings-tabs button { padding: 9px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #647991; font: inherit; cursor: pointer; }
+.tenant-billing-settings-tabs button.active { border-bottom-color: #1767bb; color: #1767bb; font-weight: 700; }
+.asset-billing-settings-table { min-width: 900px; }
+.asset-billing-settings-table select { min-width: 165px; max-width: 230px; padding: 7px; border: 1px solid #d7e0eb; border-radius: 5px; background: #fff; }
+.asset-billing-day { display: flex; align-items: center; gap: 5px; }
+.asset-billing-day input { width: 65px; padding: 7px; border: 1px solid #d7e0eb; border-radius: 5px; }
 .tenant-billing-settings .page-heading { margin: 0; }
 .tenant-billing-settings-notice, .tenant-billing-settings-message { margin: 0; padding: 10px 13px; border-radius: 8px; font-size: 12px; }
 .tenant-billing-settings-notice { border: 1px solid #efd69e; color: #876120; background: #fff9e9; }

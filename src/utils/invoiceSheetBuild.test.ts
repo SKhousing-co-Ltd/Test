@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { aggregateMeterLines, applyCurrentBillingDisplayNames, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
+import { aggregateMeterLines, alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
 
 const meterLine = (patch: Partial<MeterLine> = {}): MeterLine => ({ lineItemId: 'electricity', name: '電気代', chargeType: '電気代', invoiceNo: 1, usage: 0, unit: 'kWh', unitPrice: 30, amount: 0, periodPatternId: 'monthly', note: '', isMeterCalculated: true, ...patch });
 
@@ -112,6 +112,81 @@ test('保存済み請求書の件名はテナントコード一覧の設定を�
   const [updated] = await applyCurrentBillingDisplayNames(client, 'property', [row]);
   assert.equal(updated.values[2], '新表示名');
   assert.equal(updated.values[3], '新件名');
+});
+
+test('発行先で修正した他ビル分の金額を元ビルの請求明細へ反映する', async () => {
+  const physical = invoiceRow('south', 'A', '駐車料', '1');
+  physical.values[1] = '2001'; physical.values[15] = '10,000'; physical.values[18] = '課税';
+  physical.billedByAssetId = 'north'; physical.sourceAssetId = 'south';
+  const issued = { ...physical, id: 'north:cross:south:south-駐車料', invoiceKey: 'north', sourceRowId: physical.id, values: [...physical.values] };
+  issued.values[15] = '12,000';
+  const sheet: InvoiceSheet = { rows: [issued], duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false };
+  const client = fakeClient({ tenant_invoice_sheet: [{ sheet }] }, []);
+  const [resolved] = await resolveCrossAssetRows(client, 'south', 2026, 11, [physical]);
+  assert.equal(resolved.values[15], '12,000');
+  assert.equal(statementRows([resolved])[0].total, 13200);
+});
+
+test('保存済みの他ビル請求行も主契約コードと元契約の期間へ更新する', () => {
+  const old = invoiceRow('old', 'A', '郡山南 駐車料');
+  old.sourceContractId = 'south-contract'; old.sourceAssetId = 'south'; old.sourceRowId = 'old-source';
+  old.values[10] = '未設定';
+  const latest = { ...old, id: 'new', values: [...old.values] };
+  latest.values[11] = '駐車料'; latest.values[10] = '2026/11/1～2026/11/30分';
+  const sheet = (rows: InvoiceRow[]): InvoiceSheet => ({ rows, duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
+  const aligned = alignCrossBillingRows(sheet([old]), sheet([latest]));
+  assert.equal(aligned.rows[0].values[11], '駐車料');
+  assert.equal(aligned.rows[0].values[10], '2026/11/1～2026/11/30分');
+  const source = { ...old, billedByAssetId: 'north', sourceRowId: undefined, values: [...old.values] };
+  source.values[1] = '2001';
+  const corrected = { ...source, values: [...source.values] }; corrected.values[1] = '1001';
+  assert.equal(alignCrossBillingRows(sheet([source]), sheet([corrected])).rows[0].values[1], '1001');
+});
+
+test('南館の駐車料を北館の請求書へ別行で載せ、売上明細は南館へ残す', async () => {
+  const tables: Record<string, Array<Record<string, unknown>>> = {
+    billing_code: [
+      { ...code('A', '1001'), property_id: 'north', is_active: true },
+      { ...code('A', '2001'), billing_code_id: 'bc-south', property_id: 'south', is_active: true },
+    ],
+    lease_contract: [terms('cn'), terms('cs', { period_month_offset: 0 })],
+    lease_contract_cross_asset_billing: [{ lease_contract_id: 'cs', main_lease_contract_id: 'cn' }],
+    lease_contract_unit: [
+      { lease_contract_unit_id: 'un', lease_contract_id: 'cn', unit: { unit_id: 'north-unit', property_id: 'north', unit_code: 'N1', unit_name: '貸室' } },
+      { lease_contract_unit_id: 'us', lease_contract_id: 'cs', unit: { unit_id: 'south-unit', property_id: 'south', unit_code: 'S1', unit_name: '駐車場' } },
+    ],
+    asset_master: [{ asset_id: 'south', asset_name: '郡山南', short_name: '南館' }],
+  };
+  const rolls = {
+    north: [{ ...source('cn', 'A', 100000), unit_id: 'north-unit', unit_code: 'N1' }],
+    south: [{ ...source('cs', 'A', 0), unit_id: 'south-unit', unit_code: 'S1', unit_type: 'parking', monthly_parking_amount: 5000 }],
+  };
+  const query = (table: string) => {
+    let rows = tables[table] ?? [];
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.eq = (key: string, value: unknown) => { rows = rows.filter((row) => key === 'unit.property_id' ? (row.unit as { property_id?: string } | undefined)?.property_id === value : row[key] === value); return chain; };
+    chain.in = (key: string, values: unknown[]) => { rows = rows.filter((row) => values.includes(row[key])); return chain; };
+    chain.order = () => chain;
+    chain.maybeSingle = async () => ({ data: rows[0] ?? null, error: null });
+    chain.single = chain.maybeSingle;
+    chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+    return chain;
+  };
+  const client = { from: query, rpc: (name: string, args: { p_property_id?: string }) => ({ data: name === 'rent_roll_list_with_terms_at_date' ? rolls[args.p_property_id as keyof typeof rolls] ?? [] : [], error: null }) } as unknown as SupabaseClient;
+  const south = (await buildInvoiceSheet(client, 'south', '南館', 2026, 11)).sheet.rows;
+  const north = (await buildInvoiceSheet(client, 'north', '北館', 2026, 11)).sheet.rows;
+  assert.equal(south.length, 1);
+  assert.equal(south[0].billedByAssetId, 'north');
+  assert.equal(south[0].values[1], '1001');
+  assert.equal(south[0].values[10], '2026/11/1～2026/11/30分');
+  assert.deepEqual(north.map((row) => [row.values[11], row.values[15], row.sourceAssetId]), [
+    ['賃料', '100,000', 'north'], ['駐車料', '5,000', 'south'],
+  ]);
+  assert.equal(north[0].values[10], '2026/12/1～2026/12/31分');
+  assert.equal(north[1].values[10], '2026/11/1～2026/11/30分');
+  assert.equal(statementRows(north.filter((row) => row.sourceAssetId === 'north'))[0].total, 110000);
+  assert.equal(statementRows(south)[0].total, 5500);
 });
 
 const source = (contractId: string, tenantId: string, rent: number) => ({ unit_id: `u-${contractId}`, unit_code: `10${contractId}`, unit_name: null, floor_label: '1F', unit_type: 'office', lease_contract_id: contractId, tenant_id: tenantId, tenant_name: `テナント${tenantId}`, monthly_rent_amount: rent, monthly_common_charge_amount: null, monthly_parking_amount: null, other_monthly_amount: null });

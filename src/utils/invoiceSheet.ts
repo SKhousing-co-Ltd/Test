@@ -11,7 +11,7 @@ import type { MeterInvoiceLine } from './meterReading';
 import { fixedChargeServicePeriod, prorateFixedCharge } from './fixedChargeProration.ts';
 
 type RentRollSource = { unit_id: string | null; lease_contract_unit_id: string | null; unit_code: string; unit_name: string | null; floor_label: string | null; unit_type: string | null; lease_contract_id: string | null; contract_start_date: string | null; contract_end_date: string | null; actual_end_date: string | null; lease_start_date: string | null; lease_end_date: string | null; prorate_on_move_out?: boolean; tenant_id: string | null; tenant_name: string | null; monthly_rent_amount: number | null; monthly_common_charge_amount: number | null; monthly_parking_amount: number | null; other_monthly_amount: number | null; };
-type BillingCode = { billing_code_id: string; tenant_id: string | null; issue_code: string; is_primary: boolean; invoice_display_name: string | null; invoice_subject: string | null };
+type BillingCode = { billing_code_id: string; property_id?: string; tenant_id: string | null; issue_code: string; is_primary: boolean; invoice_display_name: string | null; invoice_subject: string | null };
 export type DuePattern = { billing_due_date_pattern_id: string; pattern_number: number; month_offset: number; day_of_month: number; holiday_adjustment: 'previous' | 'next' };
 type ContractAllocation = { lease_contract_unit_id: string; billing_code_id: string };
 type ContractUnit = { lease_contract_unit_id: string; lease_contract_id: string; unit: { unit_id: string; unit_code: string; unit_name: string | null } | { unit_id: string; unit_code: string; unit_name: string | null }[] | null };
@@ -65,7 +65,7 @@ export type PeriodPattern = { billing_period_pattern_id: string; pattern_name: s
 
 // 請求書の1行（明細1行）です。values はCSVの列順の値です。
 // chargeType は入金明細・請求明細でどの請求種別の列に入れるか、tenantId・tenantName・floor は明細の行の見出しに使います。
-export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; depositId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string } };
+export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; settlementUnitId?: string; sourceAssetId?: string; sourceRowId?: string; billedByAssetId?: string; sourceContractId?: string; depositId?: string; guaranteeFeeId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string } };
 
 export function invoiceNumberForUnitAssignments(
   assignments: InvoiceSplitUnitAssignment[],
@@ -139,6 +139,30 @@ export function mergeMissingZeroSurchargeRows(saved: InvoiceSheet, latest: Invoi
     changed = true;
   }
   return changed ? { ...saved, rows: recalcInvoices(merged) } : saved;
+}
+
+// 以前に保存した他ビル請求行の表示・請求コードを、契約から再生成した内容へそろえる。
+export function alignCrossBillingRows(saved: InvoiceSheet, latest: InvoiceSheet): InvoiceSheet {
+  const used = new Set<number>();
+  let changed = false;
+  const rows = saved.rows.map((row) => {
+    if (!row.sourceContractId) return row;
+    const index = latest.rows.findIndex((candidate, position) => !used.has(position)
+      && candidate.sourceContractId === row.sourceContractId
+      && candidate.sourceAssetId === row.sourceAssetId
+      && candidate.chargeType === row.chargeType);
+    if (index < 0) return row;
+    used.add(index);
+    const generated = latest.rows[index];
+    const values = [...row.values];
+    if (row.billedByAssetId) values[1] = generated.values[1];
+    if (row.sourceRowId) values[11] = generated.values[11];
+    if (!values[10] || values[10] === '未設定') values[10] = generated.values[10];
+    if (values.every((value, position) => value === row.values[position])) return row;
+    changed = true;
+    return { ...row, values };
+  });
+  return changed ? { ...saved, rows: recalcInvoices(rows) } : saved;
 }
 
 // CSV出力時の列順です。請求書番号は画面生成時に請求書単位で採番し、編集はできません。
@@ -217,6 +241,7 @@ export type InvoiceSheet = {
   rows: InvoiceRow[];
   spotInvoices?: SpotInvoice[];
   invoiceStatuses?: Record<string, { state: 'issued' | 'reissuing'; issuedAt: string }>;
+  invoiceIssueDate?: string;
   cancelledRecurringIds?: string[];
   duePatternByInvoice: Record<string, string>;
   dueDateByPattern: Record<string, string>;
@@ -284,6 +309,53 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   for (const code of codes) if (code.tenant_id && code.is_primary) primaryCodeByTenant.set(code.tenant_id, code);
   // 入金期日・請求期間は契約の請求条件から決めます。契約に紐づかない明細（検針データなど）は既定値です。
   const contractIds = [...new Set([...rentRollSources.values()].map((source) => source.lease_contract_id).filter((id): id is string => Boolean(id)))];
+  const [outgoingLinksResult, incomingLinksResult] = contractIds.length ? await Promise.all([
+    client.from('lease_contract_cross_asset_billing').select('lease_contract_id,main_lease_contract_id').in('lease_contract_id', contractIds),
+    client.from('lease_contract_cross_asset_billing').select('lease_contract_id,main_lease_contract_id').in('main_lease_contract_id', contractIds),
+  ]) : [{ data: [], error: null }, { data: [], error: null }];
+  if (outgoingLinksResult.error || incomingLinksResult.error) throw new Error(`他ビル請求の紐づけを読み込めませんでした: ${outgoingLinksResult.error?.message ?? incomingLinksResult.error?.message}`);
+  const outgoingLinks = new Map((outgoingLinksResult.data ?? []).map((row) => [row.lease_contract_id, row.main_lease_contract_id]));
+  const targetAssetByMainContract = new Map<string, string>();
+  const incomingSourceContractIds = (incomingLinksResult.data ?? []).map((row) => row.lease_contract_id);
+  const linkedContractIds = [...new Set([...outgoingLinks.values(), ...incomingSourceContractIds])];
+  if (linkedContractIds.length) {
+    const { data, error } = await client.from('lease_contract_unit').select('lease_contract_id,unit:unit_master(property_id)').in('lease_contract_id', linkedContractIds);
+    if (error) throw new Error(`他ビル請求の物件を読み込めませんでした: ${error.message}`);
+    for (const row of data ?? []) {
+      const unit = row.unit as unknown as { property_id: string } | null;
+      if (unit) targetAssetByMainContract.set(row.lease_contract_id, unit.property_id);
+    }
+  }
+  const mainBillingCodeBySourceContract = new Map<string, BillingCode>();
+  if (outgoingLinks.size) {
+    const mainContractIds = [...new Set(outgoingLinks.values())];
+    const mainAssetIds = [...new Set(mainContractIds.map((id) => targetAssetByMainContract.get(id)).filter((id): id is string => Boolean(id)))];
+    const sourceTenantIds = [...new Set([...rentRollSources.values()].filter((row) => row.lease_contract_id && outgoingLinks.has(row.lease_contract_id)).map((row) => row.tenant_id).filter((id): id is string => Boolean(id)))];
+    const [mainUnitsResult, mainCodesResult] = await Promise.all([
+      client.from('lease_contract_unit').select('lease_contract_unit_id,lease_contract_id').in('lease_contract_id', mainContractIds),
+      client.from('billing_code').select('billing_code_id,property_id,tenant_id,issue_code,is_primary,invoice_display_name,invoice_subject').in('property_id', mainAssetIds).in('tenant_id', sourceTenantIds).eq('is_active', true),
+    ]);
+    if (mainUnitsResult.error || mainCodesResult.error) throw new Error(`主契約の請求コードを読み込めませんでした: ${mainUnitsResult.error?.message ?? mainCodesResult.error?.message}`);
+    const mainCodes = (mainCodesResult.data ?? []) as BillingCode[];
+    const mainCodeById = new Map(mainCodes.map((code) => [code.billing_code_id, code]));
+    const mainUnitIds = new Map((mainUnitsResult.data ?? []).map((unit) => [unit.lease_contract_unit_id, unit.lease_contract_id]));
+    const mainAllocationResult = mainUnitIds.size ? await client.from('billing_code_contract_allocation').select('lease_contract_unit_id,billing_code_id').in('lease_contract_unit_id', [...mainUnitIds.keys()]) : { data: [], error: null };
+    if (mainAllocationResult.error) throw new Error(`主契約の請求コード割当を読み込めませんでした: ${mainAllocationResult.error.message}`);
+    const assigned = new Map<string, BillingCode>();
+    for (const allocation of (mainAllocationResult.data ?? []) as ContractAllocation[]) {
+      const mainContractId = mainUnitIds.get(allocation.lease_contract_unit_id);
+      const code = mainCodeById.get(allocation.billing_code_id);
+      if (mainContractId && code) assigned.set(mainContractId, code);
+    }
+    for (const [sourceContractId, mainContractId] of outgoingLinks) {
+      const source = [...rentRollSources.values()].find((row) => row.lease_contract_id === sourceContractId);
+      const assetId = targetAssetByMainContract.get(mainContractId);
+      const candidates = mainCodes.filter((code) => code.property_id === assetId && code.tenant_id === source?.tenant_id);
+      const code = assigned.get(mainContractId) ?? candidates.find((item) => item.is_primary) ?? candidates[0];
+      if (!code) throw new Error(`他ビルの主契約に請求コードがありません: ${source?.tenant_name ?? sourceContractId}`);
+      mainBillingCodeBySourceContract.set(sourceContractId, code);
+    }
+  }
   const termsResult = contractIds.length ? await client.from('lease_contract').select(termsColumns).in('lease_contract_id', contractIds) : { data: [], error: null };
   if (termsResult.error) throw new Error(`契約の請求条件を読み込めませんでした: ${termsResult.error.message}`);
   const termsByContract = new Map(((termsResult.data ?? []) as Array<BillingTerms & { lease_contract_id: string }>).map((row) => [row.lease_contract_id, row as BillingTerms]));
@@ -331,7 +403,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     const baseEnd = isoDate(base.end);
     const meterContract = line.meterReadingContractId ? meterContractById.get(line.meterReadingContractId) : undefined;
     const physicalUnits = meterContract?.units ? (Array.isArray(meterContract.units) ? meterContract.units : [meterContract.units]).map((unit) => unit.unit_id) : [];
-    const sources = [...rentRollSources.values()].filter((source) => source.tenant_id === line.tenantId && (!physicalUnits.length || (source.unit_id && physicalUnits.includes(source.unit_id))));
+    const sources = [...rentRollSources.values()].filter((source) => source.tenant_id === line.tenantId && (!line.settlementUnitId || source.lease_contract_unit_id === line.settlementUnitId) && (!physicalUnits.length || (source.unit_id && physicalUnits.includes(source.unit_id))));
     if (!sources.length) return baseId;
     const starts = sources.flatMap((source) => [source.contract_start_date, source.lease_start_date]).filter((date): date is string => Boolean(date));
     const ends = sources.flatMap((source) => [source.actual_end_date ?? source.contract_end_date, source.lease_end_date]).filter((date): date is string => Boolean(date));
@@ -365,7 +437,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     if (!assignments.length) return 1;
     return invoiceNumberForUnitAssignments(assignments, unitIds, billingUnitIds, billingUnitsByUnit);
   };
-  type Invoice = { contractTerms: BillingTerms[]; lineTerms: Map<string, BillingTerms>; lineNotes: Map<string, string>; linePeriods: Map<string, { start: string; end: string }>; code: string; tenantName: string; floor: string; displayName: string | null; subject: string | null; unitNames: Set<string>; lines: Map<string, number>; counts: Map<string, number>; meterLines: MeterLine[] };
+  type Invoice = { contractTerms: BillingTerms[]; lineTerms: Map<string, BillingTerms>; lineNotes: Map<string, string>; linePeriods: Map<string, { start: string; end: string }>; code: string; tenantName: string; floor: string; displayName: string | null; subject: string | null; unitNames: Set<string>; lines: Map<string, number>; counts: Map<string, number>; meterLines: MeterLine[]; billedByAssetId?: string; sourceContractId?: string; settlementUnitId?: string };
   const invoices = new Map<string, Invoice>();
   for (const source of rentRollSources.values()) {
     if (!source.tenant_id || !source.tenant_name) continue;
@@ -379,20 +451,25 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
         : monthlyAmount;
       if (!amount) continue;
       const itemName = lineItemName(source, item);
-      const target = codeByTenantItem.get(`${source.tenant_id}:${itemName}`) ?? (source.lease_contract_id ? codeByContract.get(source.lease_contract_id) : undefined) ?? primaryCodeByTenant.get(source.tenant_id);
+      const target = (source.lease_contract_id ? mainBillingCodeBySourceContract.get(source.lease_contract_id) : undefined) ?? codeByTenantItem.get(`${source.tenant_id}:${itemName}`) ?? (source.lease_contract_id ? codeByContract.get(source.lease_contract_id) : undefined) ?? primaryCodeByTenant.get(source.tenant_id);
       const split = target ? splitByCode.get(target.billing_code_id) : undefined; const lineItemId = lineItemIdByChargeName.get(itemName); const splitAssignment = split?.assignments?.find((assignment) => assignment.asset_billing_line_item_id === lineItemId); const sourceUnitId = source.lease_contract_id ? unitIdBySource.get(`${source.lease_contract_id}:${source.unit_code}`) : undefined; const splitKey = split?.split_mode === 'unit' ? `invoice:${unitInvoiceNumber(split, [sourceUnitId])}` : split?.split_mode === 'line_item' ? `invoice:${splitAssignment?.invoice_number ?? 1}` : split?.split_mode === 'line_item_unit' ? `invoice:${splitAssignment?.invoice_number ?? unitInvoiceNumber(split, [sourceUnitId])}` : 'single';
-      const key = `${source.tenant_id}:${target?.billing_code_id ?? 'unassigned'}:${splitKey}`; const invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: target?.issue_code ?? '未採番', tenantName: source.tenant_name, floor: source.floor_label ?? '', displayName: target?.invoice_display_name ?? null, subject: target?.invoice_subject ?? null, unitNames: new Set<string>(), lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [] };
+      const billedByAssetId = source.lease_contract_id ? targetAssetByMainContract.get(outgoingLinks.get(source.lease_contract_id) ?? '') : undefined;
+      const key = `${source.tenant_id}:${target?.billing_code_id ?? 'unassigned'}:${splitKey}${billedByAssetId ? `:cross:${source.lease_contract_id}` : ''}`; const invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: target?.issue_code ?? '未採番', tenantName: source.tenant_name, floor: source.floor_label ?? '', displayName: target?.invoice_display_name ?? null, subject: target?.invoice_subject ?? null, unitNames: new Set<string>(), lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [], billedByAssetId, sourceContractId: billedByAssetId ? source.lease_contract_id ?? undefined : undefined };
       const assignedUnitLabel = split?.split_mode === 'unit' ? (sourceUnitId ? unitLabelById.get(sourceUnitId) : splitAssignment?.lease_contract_unit_id ? unitLabelById.get(splitAssignment.lease_contract_unit_id) : null) : null; invoice.unitNames.add(assignedUnitLabel ?? ([source.floor_label, source.unit_name ?? source.unit_code].filter(Boolean).join(' ') || source.unit_code)); const sourceTerms = termsOf(source.lease_contract_id); invoice.contractTerms.push(sourceTerms); const meterSplit = source.unit_id ? meterSplitByTenantUnit.get(`${source.tenant_id}:${source.unit_id}`) : undefined; const splitItem: SplitItem | null = source.unit_type === 'warehouse' ? 'storage' : item.field === 'monthly_rent_amount' ? 'rent' : item.field === 'monthly_common_charge_amount' ? 'common' : item.field === 'other_monthly_amount' ? 'storage' : null; const shouldSplit = Boolean(meterSplit && splitItem && meterSplit.splitItems.includes(splitItem)); const baseLineKey = shouldSplit ? `${itemName}::meter-split:${meterSplit!.rowNo}` : itemName; const partialPeriod = servicePeriod && servicePeriod.chargedDays < servicePeriod.daysInMonth ? { start: servicePeriod.start, end: servicePeriod.end } : null; const fixedLineKey = partialPeriod ? `${baseLineKey}::service-period:${partialPeriod.start}:${partialPeriod.end}` : baseLineKey; if (!invoice.lineTerms.has(fixedLineKey)) invoice.lineTerms.set(fixedLineKey, sourceTerms); if (partialPeriod) invoice.linePeriods.set(fixedLineKey, partialPeriod); if (shouldSplit && meterSplit?.note) invoice.lineNotes.set(fixedLineKey, meterSplit.note); invoice.lines.set(fixedLineKey, (invoice.lines.get(fixedLineKey) ?? 0) + amount); if (countedItems.has(itemName)) invoice.counts.set(fixedLineKey, (invoice.counts.get(fixedLineKey) ?? 0) + 1); invoices.set(key, invoice);
     }
   }
   // 検針データの明細を、請求種別の割当と請求書分割設定に従って請求書へ振り分けます。
+  const settlementCodeResult = (meterData?.lines ?? []).some((line) => line.settlementUnitId)
+    ? await client.from('billing_code').select('issue_code,recipient_name').eq('property_id', propertyId).eq('recipient_name', '敷金精算用').limit(1).maybeSingle()
+    : null;
+  if (settlementCodeResult?.error) throw new Error(`敷金精算用コードを読み込めませんでした: ${settlementCodeResult.error.message}`);
   for (const line of (meterData?.lines ?? []) as MeterInvoiceLine[]) {
     const assetItem = line.lineItemId ? assetItemById.get(line.lineItemId) : undefined;
     const chargeName = assetItem ? typeNameById.get(assetItem.billing_charge_type_id) : undefined;
     const target = (chargeName ? codeByTenantItem.get(`${line.tenantId}:${chargeName}`) : undefined) ?? primaryCodeByTenant.get(line.tenantId);
     const split = target ? splitByCode.get(target.billing_code_id) : undefined;
     const splitAssignment = split?.assignments?.find((assignment) => assignment.asset_billing_line_item_id === line.lineItemId);
-    const prefix = `${line.tenantId}:${target?.billing_code_id ?? 'unassigned'}:`;
+    const prefix = line.settlementUnitId ? `${line.tenantId}:deposit:${line.settlementUnitId}:` : `${line.tenantId}:${target?.billing_code_id ?? 'unassigned'}:`;
     let splitKey = 'single';
     if (split?.split_mode === 'line_item') splitKey = `invoice:${splitAssignment?.invoice_number ?? 1}`;
     else if (split?.split_mode === 'line_item_unit' && splitAssignment?.invoice_number) splitKey = `invoice:${splitAssignment.invoice_number}`;
@@ -411,7 +488,8 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       splitKey = `invoice:${unitInvoiceNumber(split, units, billingUnits)}`;
     }
     const key = `${prefix}${splitKey}`;
-    const invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: target?.issue_code ?? '未採番', tenantName: line.tenantName, floor: '', displayName: target?.invoice_display_name ?? null, subject: target?.invoice_subject ?? null, unitNames: new Set<string>(), lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [] };
+    if (line.settlementUnitId && !settlementCodeResult?.data?.issue_code) throw new Error(`${line.tenantName}の敷金精算用コードがありません。`);
+    const invoice: Invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: line.settlementUnitId ? settlementCodeResult!.data!.issue_code : target?.issue_code ?? '未採番', tenantName: line.tenantName, floor: '', displayName: line.settlementUnitId ? '敷金精算用' : target?.invoice_display_name ?? null, subject: line.settlementUnitId ? `${line.tenantName} ${propertyName} 敷金精算 御請求書` : target?.invoice_subject ?? null, unitNames: new Set<string>(), lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [], settlementUnitId: line.settlementUnitId ?? undefined };
     // 明細の名前は、請求設定の明細項目名を使います。明細項目が未設定の小分類は小分類名のまま載せます。
     const meterSplit = line.meterReadingContractId ? meterSplitByContract.get(line.meterReadingContractId) : undefined;
     const note = meterSplit?.splitItems.includes('variable') ? meterSplit.note : '';
@@ -487,8 +565,26 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       if (range) periodPatternByRow[rowId] = line.periodPatternId;
       // 年払いの請求月以外は0円で、明細項目1（請求期間）は空白にします。
       values[10] = line.blankPeriod ? '' : range ? periodText(range.start, range.end) || '未設定' : '未設定'; values[11] = line.name; values[12] = line.quantity; values[13] = line.unit; values[14] = line.unitPrice; values[15] = yen.format(line.amount); values[18] = '課税'; values[20] = line.note;
-      rows.push({ id: rowId, invoiceKey, values, chargeType: line.chargeType, tenantId: tenantOfKey(invoiceKey), tenantName: invoice.tenantName, floor: invoice.floor });
+      rows.push({ id: rowId, invoiceKey, values, chargeType: line.chargeType, tenantId: tenantOfKey(invoiceKey), tenantName: invoice.tenantName, floor: invoice.floor, settlementUnitId: invoice.settlementUnitId, billedByAssetId: invoice.billedByAssetId, sourceContractId: invoice.sourceContractId, sourceAssetId: propertyId });
     });
+  }
+  if (incomingSourceContractIds.length) {
+    const sourceAssetIds = [...new Set(incomingSourceContractIds.map((id) => targetAssetByMainContract.get(id)).filter((id): id is string => Boolean(id)))];
+    const { data: linkedAssets, error: linkedAssetsError } = await client.from('asset_master').select('asset_id,asset_name,short_name').in('asset_id', sourceAssetIds);
+    if (linkedAssetsError) throw new Error(`他ビルの名称を読み込めませんでした: ${linkedAssetsError.message}`);
+    for (const asset of linkedAssets ?? []) {
+      const source = await buildInvoiceSheet(client, asset.asset_id, asset.short_name || asset.asset_name, calendarYear, month);
+      const linked = source.sheet.rows.filter((row) => row.billedByAssetId === propertyId && row.sourceContractId && incomingSourceContractIds.includes(row.sourceContractId));
+      for (const row of linked) {
+        const destination = rows.find((item) => item.tenantId === row.tenantId && !item.billedByAssetId);
+        if (!destination) throw new Error(`${asset.short_name || asset.asset_name}の${row.tenantName}に対応する主契約の請求書がありません。`);
+        const values = [...row.values];
+        for (let index = 0; index <= 7; index += 1) values[index] = '';
+        // 発行先の行でも、明細項目名と請求期間は元の契約の内容をそのまま使う。
+        const lastDestinationRow = rows.reduce((index, item, position) => item.invoiceKey === destination.invoiceKey ? position : index, -1);
+        rows.splice(lastDestinationRow + 1, 0, { ...row, id: `${destination.invoiceKey}:cross:${asset.asset_id}:${row.id}`, invoiceKey: destination.invoiceKey, values, sourceAssetId: asset.asset_id, sourceRowId: row.id, billedByAssetId: undefined });
+      }
+    }
   }
   // 入金期限の欄は期日の早い順に並べます。
   duePatterns.sort((left, right) => dueTime({ due_month_offset: left.month_offset, due_day_of_month: left.day_of_month, due_holiday_adjustment: left.holiday_adjustment } as BillingTerms) - dueTime({ due_month_offset: right.month_offset, due_day_of_month: right.day_of_month, due_holiday_adjustment: right.holiday_adjustment } as BillingTerms));
@@ -533,6 +629,29 @@ export async function loadSavedInvoiceSheet(client: SupabaseClient, propertyId: 
   return { sheet: { ...sheet, rows: recalcInvoices(sheet.rows ?? []) }, savedAt: data.saved_at as string };
 }
 
+// 発行側で修正した明細額を、売上計上先の物理ビルの明細へ反映する。
+export async function resolveCrossAssetRows(client: SupabaseClient, propertyId: string, calendarYear: number, month: number, rows: InvoiceRow[]): Promise<InvoiceRow[]> {
+  const billingAssets = [...new Set(rows.map((row) => row.billedByAssetId).filter((id): id is string => Boolean(id)))];
+  if (!billingAssets.length) return rows;
+  const { data, error } = await client.from('tenant_invoice_sheet').select('sheet').eq('billing_month', monthStart(calendarYear, month)).in('asset_id', billingAssets);
+  if (error) throw new Error(`他ビルの発行明細を読み込めませんでした: ${error.message}`);
+  const bySourceRow = new Map<string, { row: InvoiceRow; code: string }>();
+  for (const record of data ?? []) {
+    const targetRows = (record.sheet as InvoiceSheet).rows;
+    const codes = new Map(targetRows.filter((row) => row.values[1]).map((row) => [row.invoiceKey, row.values[1]]));
+    for (const row of targetRows) if (row.sourceAssetId === propertyId && row.sourceRowId) bySourceRow.set(row.sourceRowId, { row, code: codes.get(row.invoiceKey) ?? '' });
+  }
+  return rows.map((row) => {
+    const linked = bySourceRow.get(row.id);
+    if (!linked) return row;
+    const values = [...row.values];
+    if (linked.code) values[1] = linked.code;
+    if (linked.row.values[10] && linked.row.values[10] !== '未設定') values[10] = linked.row.values[10];
+    for (const column of [12, 13, 14, 15, 18, 20]) values[column] = linked.row.values[column];
+    return { ...row, values };
+  });
+}
+
 export async function saveInvoiceSheet(client: SupabaseClient, propertyId: string, calendarYear: number, month: number, sheet: InvoiceSheet): Promise<string> {
   const savedAt = new Date().toISOString();
   const { error } = await client.from('tenant_invoice_sheet').upsert({
@@ -554,7 +673,7 @@ export function statementRows(rows: InvoiceRow[]): StatementRow[] {
     let statement = result.get(row.invoiceKey);
     if (!statement) {
       statement = {
-        key: row.invoiceKey, tenantId: row.tenantId, code: row.values[1], floor: row.floor, tenantName: row.values[2] || row.tenantName,
+        key: row.invoiceKey, tenantId: row.tenantId, code: row.values[1], floor: row.floor, tenantName: row.settlementUnitId ? `敷金精算（${row.tenantName}）` : row.values[2] || row.tenantName,
         amounts: {}, subtotal: numberValue(row.values[5]), tax: numberValue(row.values[6]), total: numberValue(row.values[7]), dueDate: row.values[4],
       };
       result.set(row.invoiceKey, statement);

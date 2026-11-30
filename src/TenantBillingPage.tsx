@@ -3,12 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { BillingCodePage } from './BillingCodePage';
 import { BillingStatementPage } from './BillingStatementPage';
 import { PropertyBillingSettings } from './PropertyBillingSettings';
+import { GlobalPaymentImportPage } from './GlobalPaymentImportPage';
 import { InvoiceCreationPage } from './InvoiceCreationPage';
 import { supabase } from './lib/supabase';
 import { fiscalYearOf, TenantBillingControls, type BillingPeriod, type BillingProperty } from './TenantBillingControls';
 import './TenantBillingPage.css';
 
-const billingMenus = ['テナントコード一覧', '入金明細', '請求明細', '請求書作成', '請求設定'];
+const billingMenus = ['テナントコード一覧', '入金明細', '請求明細', '請求書作成', '請求設定', '入金取込'];
 
 export function TenantBillingPage({ canEdit, canManageSettings }: { canEdit: boolean; canManageSettings: boolean }) {
   const navigate = useNavigate();
@@ -36,7 +37,7 @@ export function TenantBillingPage({ canEdit, canManageSettings }: { canEdit: boo
   return <section className="tenant-billing-page">
     <TenantBillingControls properties={properties} propertyId={propertyId} onPropertyChange={setPropertyId} period={period} onPeriodChange={setPeriod} onSettingsClick={canManageSettings ? () => navigate('/settings/tenant-billing') : undefined} />
     {error && <p className="tenant-billing-notice">{error}</p>}
-    {!error && !properties.length && <p className="tenant-billing-notice">テナント請求対象の物件がありません。アセット設定で対象物件を有効にしてください。</p>}
+    {!error && !properties.length && <p className="tenant-billing-notice">テナント請求対象の物件がありません。物件登録で対象物件を有効にしてください。</p>}
     <section className="tenant-billing-tabs" aria-label="テナント請求メニュー">{billingMenus.map((label, index) => <button key={label} className={activeMenu === index ? 'active' : ''} onClick={() => setActiveMenu(index)}>{label}</button>)}</section>
     {activeMenu === 0
       ? <BillingCodePage canEdit={canEdit} propertyId={propertyId} period={period} />
@@ -46,6 +47,8 @@ export function TenantBillingPage({ canEdit, canManageSettings }: { canEdit: boo
         ? <InvoiceCreationPage propertyId={propertyId} propertyName={properties.find((item) => item.asset_id === propertyId)?.short_name || properties.find((item) => item.asset_id === propertyId)?.asset_name || ''} period={period} />
       : activeMenu === 4
         ? <PropertyBillingSettings propertyId={propertyId} properties={properties} period={period} canEdit={canEdit} />
+      : activeMenu === 5
+        ? <GlobalPaymentImportPage canEdit={canEdit} />
         : <section className="tenant-billing-workspace"><p className="section-kicker">{billingMenus[activeMenu]}</p><h3>{billingMenus[activeMenu]}</h3><p>この領域に{billingMenus[activeMenu]}の機能を追加していきます。</p></section>}
   </section>;
 }
