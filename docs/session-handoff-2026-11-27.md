@@ -33,3 +33,7 @@
 - 請求書・入金明細の承認フローは組織図の実装後。物件別の請求担当者・一次確認者設定は先行実装済み。
 - 保証会社利用フラグは将来、稟議側に追加する。現状は目視確認で管理表へ登録する。
 - 仕様の詳細は `docs/deposit-termination-utility-settlement-spec.md`、`docs/initial-guarantee-fee-spec.md`、`docs/feature-development-backlog.md` を参照。
+
+## Git 作業時の注意
+
+- `codex/local-both-20261126` 作業ツリーには、古いマイグレーションの未コミット変更と一時ファイルが多数残る。今回の機能は main へ反映済み。次回も `git add .` せず、対象ファイルを明示して扱う。
