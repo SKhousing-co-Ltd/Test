@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { supabase } from './lib/supabase';
 import './ParkingFeeCleanupPage.css';
 
-type Role = 'admin' | 'manager' | 'staff' | 'viewer';
+type Role = 'admin' | 'user';
 type Request = { change_request_id: string; row_version: number; proposed_payload: Record<string, unknown> | null; items: { entity_id: string | null }[] | null };
 type ParkingCurrent = { property_id: string; property_name: string; lease_contract_unit_id: string | null; contract_status: string | null; contract_start_date: string | null; contract_end_date: string | null; tenant_name: string | null; parking_scope: string | null; space_number: string; parking_type_name: string | null; monthly_parking_fee: number; parking_fee_effective_from: string | null };
 type MainContractCandidate = { lease_contract_unit_id: string; unit_code: string; unit_name: string | null; lease_start_date: string | null; lease_end_date: string | null };
@@ -14,7 +14,7 @@ const today = new Date().toISOString().slice(0, 10);
 const text = (payload: Record<string, unknown> | null, name: string) => typeof payload?.[name] === 'string' && payload[name].trim() ? payload[name] as string : null;
 
 export function ParkingFeeCleanupPage({ role }: { role: Role }) {
-  const allowed = role === 'admin' || role === 'manager';
+  const allowed = role === 'admin';
   const [rows, setRows] = useState<Row[]>([]);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [endDates, setEndDates] = useState<Record<string, string>>({});

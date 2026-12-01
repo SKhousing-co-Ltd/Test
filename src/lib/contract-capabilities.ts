@@ -1,4 +1,4 @@
-export type AccountRole = 'admin' | 'manager' | 'staff' | 'viewer';
+export type AccountRole = 'admin' | 'user';
 
 export type ContractCapabilities = {
   canViewContract: boolean;
@@ -8,11 +8,11 @@ export type ContractCapabilities = {
 };
 
 export function contractCapabilitiesForRole(role: AccountRole): ContractCapabilities {
-  const canManage = role === 'admin' || role === 'manager';
+  const canManage = true;
   return {
     canViewContract: true,
     canEditContract: canManage,
     canEditParkingContract: canManage,
-    canViewAuditData: role !== 'viewer',
+    canViewAuditData: true,
   };
 }
