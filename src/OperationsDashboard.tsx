@@ -81,6 +81,7 @@ export function OperationsDashboard({ userName }: { userName: string }) {
       if (!supabase) return;
       setLoading(true);
       setError('');
+      await supabase.rpc('sync_guarantee_code_switch_requests');
       const [summaryResult, alertResult, propertyResult, cashflowResult] = await Promise.all([
         supabase.from('operations_dashboard_summary').select('*').single(),
         supabase.from('operations_dashboard_alert').select('*'),

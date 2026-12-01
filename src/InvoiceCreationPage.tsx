@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
-import { periodText } from './utils/billingDates';
 import {
-  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, mergeMissingZeroSurchargeRows, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, taxCategories,
-  type DuePattern, type InvoiceRow, type InvoiceSheet, type PeriodPattern, type SpotInvoice,
+  alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, mergeMissingZeroSurchargeRows, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, taxCategories,
+  type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice,
 } from './utils/invoiceSheet';
 import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
 import { buildBtobInvoiceCsv } from './utils/btobInvoiceCsv';
@@ -13,7 +12,10 @@ import { beginInvoiceReissue, exportableInvoiceKeys, markInvoicesIssued, reissue
 import Encoding from 'encoding-japanese';
 import './InvoiceCreationPage.css';
 import { SpotInvoicePanel } from './SpotInvoicePanel';
-import { markDepositInvoicesIssued } from './utils/depositInvoice';
+import { clearDepositInvoicesIssued, markDepositInvoicesIssued } from './utils/depositInvoice';
+import { clearGuaranteeInvoicesIssued, markGuaranteeInvoicesIssued } from './utils/guaranteeInvoice';
+import { assertRevenuePostingReleased } from './utils/revenuePostingLock';
+import { adjustedInvoiceIssueDate, checkedInvoiceIssueDate } from './utils/invoiceIssueDate';
 
 const screenHeaders = csvHeaders.map((header, index) => index === 5 ? '請求金額（税抜）' : index === 6 ? '消費税額' : index === 7 ? '請求金額（税込）' : index === 9 ? '請求書備考' : header);
 // 幅の狭い列は見出しを2行に分けて表示します。
@@ -80,7 +82,6 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
   const [duePatterns, setDuePatterns] = useState<DuePattern[]>([]);
   const [duePatternByInvoice, setDuePatternByInvoice] = useState<Record<string, string>>({});
   const [dueDateByPattern, setDueDateByPattern] = useState<Record<string, string>>({});
-  const [periodPatterns, setPeriodPatterns] = useState<PeriodPattern[]>([]);
   const [periodPatternByRow, setPeriodPatternByRow] = useState<Record<string, string>>({});
   const [periodRangeByPattern, setPeriodRangeByPattern] = useState<Record<string, { start: string; end: string }>>({});
   const [meterNotice, setMeterNotice] = useState('');
@@ -105,11 +106,36 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
   const [availableLineItems, setAvailableLineItems] = useState<string[]>([]);
   const [cancelledRecurringIds, setCancelledRecurringIds] = useState<string[]>([]);
   const [invoiceStatuses, setInvoiceStatuses] = useState<NonNullable<InvoiceSheet['invoiceStatuses']>>({});
+  const [invoiceIssueDate, setInvoiceIssueDate] = useState('');
+  const [invoiceIssueDay, setInvoiceIssueDay] = useState(1);
+  const [invoiceIssueMonthOffset, setInvoiceIssueMonthOffset] = useState<-1 | 0>(0);
+  const [firstReviewerName, setFirstReviewerName] = useState('未設定');
+  const [invoiceSettingsReady, setInvoiceSettingsReady] = useState(false);
+  const [invoiceSettingsError, setInvoiceSettingsError] = useState('');
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [plannedIssueDate, setPlannedIssueDate] = useState('');
   const [spotInvoices, setSpotInvoices] = useState<SpotInvoice[]>([]);
   // 合計行の高さは内容で変わるため、見出し行の吸着位置を実測値に合わせて2行をまとめて固定します。
   const totalRowRef = useRef<HTMLTableRowElement>(null);
   const [totalRowHeight, setTotalRowHeight] = useState(42);
   const calendarYear = period.fiscalYear + (period.month <= 3 ? 1 : 0);
+  useEffect(() => {
+    if (!supabase || !propertyId) return;
+    let cancelled = false;
+    setInvoiceSettingsReady(false); setInvoiceSettingsError('');
+    void (async () => {
+      const { data, error: settingsError } = await supabase.from('asset_tenant_billing_settings').select('invoice_issue_day,invoice_issue_month_offset,first_reviewer_user_id').eq('asset_id', propertyId).maybeSingle();
+      if (cancelled) return;
+      if (settingsError) { setInvoiceSettingsError(`ビルの請求設定を読み込めませんでした: ${settingsError.message}`); return; }
+      setInvoiceIssueDay(data?.invoice_issue_day ?? 1);
+      setInvoiceIssueMonthOffset(data?.invoice_issue_month_offset === -1 ? -1 : 0);
+      setInvoiceSettingsReady(true);
+      if (!data?.first_reviewer_user_id) { setFirstReviewerName('未設定'); return; }
+      const { data: reviewer } = await supabase.from('user_profiles').select('email,employee:employee_master(employee_name)').eq('user_id', data.first_reviewer_user_id).maybeSingle();
+      if (!cancelled) { const employee = reviewer?.employee as { employee_name: string } | { employee_name: string }[] | null; setFirstReviewerName((Array.isArray(employee) ? employee[0]?.employee_name : employee?.employee_name) || reviewer?.email || '未設定'); }
+    })();
+    return () => { cancelled = true; };
+  }, [propertyId]);
 
   // 明細を変えたら、請求書ごとの金額（税抜・消費税・税込）と税率を出し直します。
   // 保存中に直した内容を保存済み扱いにしないよう、編集のたびに版を進めます。
@@ -119,12 +145,13 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
     setRowsState(recalcInvoices(sheet.rows)); setDuePatternByInvoice(sheet.duePatternByInvoice); setDueDateByPattern(sheet.dueDateByPattern);
     setCancelledRecurringIds(sheet.cancelledRecurringIds ?? []);
     setInvoiceStatuses(sheet.invoiceStatuses ?? {});
+    setInvoiceIssueDate(sheet.invoiceIssueDate ?? '');
     setSpotInvoices(sheet.spotInvoices ?? []);
     setPeriodPatternByRow(sheet.periodPatternByRow); setPeriodRangeByPattern(sheet.periodRangeByPattern);
     setInvoiceNote(sheet.invoiceNote); setShowInvoiceNote(sheet.showInvoiceNote);
     setLineItem1Filter(null); setLineItem2Filter(null);
   };
-  const currentSheet = (): InvoiceSheet => ({ rows, spotInvoices, invoiceStatuses, cancelledRecurringIds, duePatternByInvoice, dueDateByPattern, periodPatternByRow, periodRangeByPattern, invoiceNote, showInvoiceNote });
+  const currentSheet = (): InvoiceSheet => ({ rows, spotInvoices, invoiceStatuses, invoiceIssueDate, cancelledRecurringIds, duePatternByInvoice, dueDateByPattern, periodPatternByRow, periodRangeByPattern, invoiceNote, showInvoiceNote });
   const latestSheetRef = useRef<InvoiceSheet>(currentSheet());
   const dirtyRef = useRef(dirty);
   latestSheetRef.current = currentSheet(); dirtyRef.current = dirty;
@@ -146,7 +173,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
       const insertAfter = rows.reduce((found, item, index) => item.invoiceKey === row.invoiceKey ? index : found, -1);
       rows.splice(insertAfter + 1, 0, row);
     }
-    return { ...sheet, rows: recalcInvoices(rows), cancelledRecurringIds: previous.cancelledRecurringIds ?? [], invoiceStatuses: previous.invoiceStatuses ?? {}, spotInvoices: previous.spotInvoices ?? [] };
+    return { ...sheet, rows: recalcInvoices(rows), cancelledRecurringIds: previous.cancelledRecurringIds ?? [], invoiceStatuses: previous.invoiceStatuses ?? {}, invoiceIssueDate: previous.invoiceIssueDate, spotInvoices: previous.spotInvoices ?? [] };
   };
   const inheritPreviousLineNotes = (sheet: InvoiceSheet, previous: InvoiceSheet | null): InvoiceSheet => {
     if (!previous) return sheet;
@@ -195,7 +222,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
         const built = builtResult.status === 'fulfilled' ? builtResult.value : null;
         if (!built && !saved) throw builtResult.status === 'rejected' ? builtResult.reason : new Error('請求データを読み込めませんでした');
         if (!built && builtResult.status === 'rejected') setError(`最新データから作れなかったため、保存した内容を表示しています: ${builtResult.reason instanceof Error ? builtResult.reason.message : ''}`);
-        setDuePatterns(built?.duePatterns ?? []); setPeriodPatterns(built?.periodPatterns ?? []); setMeterNotice(built?.meterNotice ?? ''); setTermsNotice(built?.termsNotice ?? '');
+        setDuePatterns(built?.duePatterns ?? []); setMeterNotice(built?.meterNotice ?? ''); setTermsNotice(built?.termsNotice ?? '');
         setAvailableLineItems(lineItemsResult.status === 'fulfilled' ? [...new Set((lineItemsResult.value.data ?? []).map((item) => item.display_name || item.line_item_name).filter(Boolean))] : []);
 
         const hasIssuedInvoices = Boolean(saved && Object.keys(saved.sheet.invoiceStatuses ?? {}).length);
@@ -207,8 +234,9 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
         // 最新構成へ並べ直す場合も、当月に入力済みの明細備考は対応する項目へ残します。
         const currentNotesAppliedSheet = sourceStructureChanged && saved ? inheritPreviousLineNotes(selectedSourceSheet, saved.sheet) : selectedSourceSheet;
         const sourceSheet = hasIssuedInvoices ? currentNotesAppliedSheet : inheritPreviousLineNotes(currentNotesAppliedSheet, previousSheet);
+        const alignedSheet = !hasIssuedInvoices && built ? alignCrossBillingRows(sourceSheet, built.sheet) : sourceSheet;
         const earlierSheets = recurringResult.status === 'fulfilled' ? (recurringResult.value.data ?? []).map((record) => record.sheet as InvoiceSheet) : [];
-        const recurringSheet = mergeRecurringInvoiceRows(sourceSheet, earlierSheets, `${calendarYear}-${String(period.month).padStart(2, '0')}-01`);
+        const recurringSheet = mergeRecurringInvoiceRows(alignedSheet, earlierSheets, `${calendarYear}-${String(period.month).padStart(2, '0')}-01`);
         const addedZeroSurcharge = Boolean(saved && selectedSourceSheet !== saved.sheet);
         const inheritedPreviousNotes = sourceSheet.rows.some((row, index) => row.values[20] !== selectedSourceSheet.rows[index]?.values[20]);
         const tenantIds = orderResult.status === 'fulfilled' ? orderResult.value.sort((left, right) => left.sort_order - right.sort_order).map((item) => item.tenant_id) : [];
@@ -218,7 +246,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
         applySheet({ ...recurringSheet, rows: hasIssuedInvoices ? displayRows : orderInvoiceCardsByTenants(displayRows, tenantIds) });
         setSavedAt(saved?.savedAt ?? '');
         if (sourceStructureChanged) { revision.current += 1; setDirty(true); setNotice('確定明細の分割構成が変わったため、最新データで請求書を作り直しました。'); }
-        else if (recurringSheet.rows.length !== sourceSheet.rows.length) { revision.current += 1; setDirty(true); setNotice('前月以前に登録した継続明細を追加しました。'); }
+        else if (recurringSheet.rows.length !== alignedSheet.rows.length) { revision.current += 1; setDirty(true); setNotice('前月以前に登録した継続明細を追加しました。'); }
+        else if (alignedSheet !== sourceSheet) { revision.current += 1; setDirty(true); setNotice('他ビル請求のコード・明細項目名・請求期間を契約情報に合わせました。'); }
         else if (addedZeroSurcharge) { revision.current += 1; setDirty(true); setNotice('確定した0円の電気代増額分を請求明細へ追加しました。'); }
         else if (inheritedPreviousNotes) { revision.current += 1; setDirty(true); setNotice('前月の同じ明細から備考を引き継ぎました。'); }
         else setDirty(false);
@@ -276,7 +305,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
     setLoading(true); setError('');
     try {
       const built = await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month);
-      setDuePatterns(built.duePatterns); setPeriodPatterns(built.periodPatterns); setMeterNotice(built.meterNotice); setTermsNotice(built.termsNotice);
+      setDuePatterns(built.duePatterns); setMeterNotice(built.meterNotice); setTermsNotice(built.termsNotice);
       applySheet({ ...built.sheet, spotInvoices }); revision.current += 1; setDirty(true); setNotice('最新データで作り直しました。変更内容を自動保存します。');
     } catch (buildError) {
       setError(buildError instanceof Error ? buildError.message : '最新データから作り直せませんでした');
@@ -291,16 +320,21 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
     const keys = exportableInvoiceKeys(sheet);
     if (!keys.length) { setError('出力できる請求書がありません。再発行する請求書を選んでください。'); return; }
     try {
+      const issueDate = checkedInvoiceIssueDate(plannedIssueDate, calendarYear, period.month);
       const csv = buildBtobInvoiceCsv(rowsForInvoiceKeys(rows, keys));
       const encoded = Encoding.convert(Encoding.stringToCode(csv), { to: 'SJIS', from: 'UNICODE', type: 'array', fallback: 'error' });
       setSaving(true);
       const issuedAt = new Date().toISOString();
-      const issuedSheet = markInvoicesIssued(sheet, keys, issuedAt);
+      const issuedSheet = markInvoicesIssued({ ...sheet, invoiceIssueDate: issueDate }, keys, issuedAt);
       const at = await saveInvoiceSheet(supabase, propertyId, calendarYear, period.month, issuedSheet);
       let depositSyncError = '';
       try { await markDepositInvoicesIssued(supabase, issuedSheet.rows.filter((row) => keys.includes(row.invoiceKey) && row.depositId).map((row) => row.id), issuedAt); }
       catch (reason) { depositSyncError = reason instanceof Error ? reason.message : '敷金管理表を更新できませんでした。'; }
+      try { await markGuaranteeInvoicesIssued(supabase, issuedSheet.rows.filter((row) => keys.includes(row.invoiceKey) && row.guaranteeFeeId).map((row) => row.id), issuedAt); }
+      catch (reason) { depositSyncError = reason instanceof Error ? reason.message : '保証委託料管理表を更新できませんでした。'; }
       setInvoiceStatuses(issuedSheet.invoiceStatuses ?? {});
+      setInvoiceIssueDate(issueDate);
+      setConfirmOpen(false);
       setSavedAt(at);
       setDirty(false);
       const url = URL.createObjectURL(new Blob([new Uint8Array(encoded)], { type: 'text/csv;charset=shift_jis' }));
@@ -312,10 +346,31 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setError(depositSyncError);
-      setNotice(`${keys.length}件の請求書をCSVに出力し、請求済みにしました。`);
+      setNotice(`${keys.length}件の請求書を確定し、CSVに出力しました。承認ワークフローは準備中のため開始されていません。`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'CSVを出力できませんでした。');
     } finally { setSaving(false); }
+  };
+  const cancelConfirmation = async () => {
+    if (!supabase || saving || dirty || !propertyId) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const billingMonth = `${calendarYear}-${String(period.month).padStart(2, '0')}-01`;
+      const relatedAssets = [...new Set([propertyId, ...currentSheet().rows.map((row) => row.sourceAssetId).filter((id): id is string => Boolean(id))])];
+      const { data, error: postingError } = await supabase.from('revenue_posting_source').select('id').in('asset_id', relatedAssets).eq('billing_month', billingMonth).is('released_at', null).limit(1);
+      if (postingError) throw postingError;
+      if (data?.length) throw new Error('請求明細が確定済みです。先に請求明細画面で確定取消してください。');
+      if (!window.confirm('請求書作成の確定を取り消しますか？ 保存済みの請求書を再編集できます。既に出力したCSVは会計側で取消・差替えし、再確定後のCSVを連携してください。')) return;
+      const sheet = currentSheet();
+      const issuedKeys = Object.keys(sheet.invoiceStatuses ?? {}).filter((key) => sheet.invoiceStatuses?.[key]?.state === 'issued');
+      const next: InvoiceSheet = { ...sheet, invoiceStatuses: {} };
+      const at = await saveInvoiceSheet(supabase, propertyId, calendarYear, period.month, next);
+      applySheet(next); setSavedAt(at); setDirty(false);
+      await clearDepositInvoicesIssued(supabase, sheet.rows.filter((row) => issuedKeys.includes(row.invoiceKey) && row.depositId).map((row) => row.id));
+      await clearGuaranteeInvoicesIssued(supabase, sheet.rows.filter((row) => issuedKeys.includes(row.invoiceKey) && row.guaranteeFeeId).map((row) => row.id));
+      setNotice('確定を取り消しました。編集後に再確定し、新しいCSVを会計へ連携してください。');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : '確定を取り消せませんでした。'); }
+    finally { setSaving(false); }
   };
   const beginReissue = async (invoiceKey: string) => {
     if (!supabase || saving || dirty) return;
@@ -323,6 +378,14 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
     if (next.invoiceStatuses?.[invoiceKey]?.state !== 'reissuing') return;
     setSaving(true); setError('');
     try {
+      await assertRevenuePostingReleased(supabase, propertyId, 'monthly', invoiceKey);
+      const relatedAssets = [...new Set(next.rows.filter((row) => row.invoiceKey === invoiceKey && row.sourceAssetId && row.sourceAssetId !== propertyId).map((row) => row.sourceAssetId!))];
+      if (relatedAssets.length) {
+        const billingMonth = `${calendarYear}-${String(period.month).padStart(2, '0')}-01`;
+        const { data: relatedPostings, error: relatedPostingError } = await supabase.from('revenue_posting_source').select('id').in('asset_id', relatedAssets).eq('billing_month', billingMonth).is('released_at', null).limit(1);
+        if (relatedPostingError) throw relatedPostingError;
+        if (relatedPostings?.length) throw new Error('関連する他ビルの請求明細が確定済みです。先に確定取消してください。');
+      }
       const at = await saveInvoiceSheet(supabase, propertyId, calendarYear, period.month, next);
       applySheet(next); setSavedAt(at); setDirty(false);
       setNotice('再発行の編集を開始しました。件名に【再発行】を付けました。編集後、CSVを出力してください。');
@@ -342,7 +405,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
 
   const lineItem1Options = useMemo(() => [...new Set(rows.map((row) => row.values[10]).filter(Boolean))].sort(), [rows]);
   const lineItem2Options = useMemo(() => [...new Set(rows.map((row) => row.values[11]).filter(Boolean))].sort(), [rows]);
-  const filteredRows = useMemo(() => rows.filter((row) => (lineItem1Filter === null || lineItem1Filter.has(row.values[10])) && (lineItem2Filter === null || lineItem2Filter.has(row.values[11]))), [lineItem1Filter, lineItem2Filter, rows]);
+  const filteredRows = useMemo(() => rows.filter((row) => !row.billedByAssetId && (lineItem1Filter === null || lineItem1Filter.has(row.values[10])) && (lineItem2Filter === null || lineItem2Filter.has(row.values[11]))), [lineItem1Filter, lineItem2Filter, rows]);
   const rankedUnitPrices = useMemo(() => [...new Set(filteredRows.map((row) => {
     const value = row.values[14]?.trim();
     return value === '' || !Number.isFinite(Number(value.replace(/,/g, ''))) ? null : Number(value.replace(/,/g, ''));
@@ -437,7 +500,10 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
   // 上部の入金期限を書き換えると、そのパターンを使う請求書すべてに反映します。
   const changeDueDate = (patternId: string, value: string) => { setDueDateByPattern((current) => ({ ...current, [patternId]: value })); setInvoiceValue((invoiceKey) => invoiceStatuses[invoiceKey]?.state !== 'issued' && (duePatternByInvoice[invoiceKey] ?? '') === patternId, 4, value); };
   // 明細行の請求期間パターンを切り替えると、上部で確認・編集している期間をそのまま取り込みます。
-  const selectPeriodPattern = (rowId: string, patternId: string) => { const range = periodRangeByPattern[patternId]; setPeriodPatternByRow((current) => ({ ...current, [rowId]: patternId })); setLineItem1Filter(null); updateCell(rowId, 10, patternId ? periodText(range?.start ?? '', range?.end ?? '') : '未設定'); };
+  const updatePeriodText = (rowId: string, value: string) => {
+    setPeriodPatternByRow((current) => { const next = { ...current }; delete next[rowId]; return next; });
+    updateCell(rowId, 10, value);
+  };
   const updateInvoiceNote = (value: string) => { setInvoiceNote(value); setRows((current) => { const written = new Set<string>(); return current.map((row) => { if (written.has(row.invoiceKey) || invoiceStatuses[row.invoiceKey]?.state === 'issued') return row; written.add(row.invoiceKey); return { ...row, values: row.values.map((cell, index) => index === 9 ? value : cell) }; }); }); };
   const setInvoiceNoteEnabled = (enabled: boolean) => { setShowInvoiceNote(enabled); if (!enabled) updateInvoiceNote(''); else setDirty(true); };
   const startColumnResize = (column: number, event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -469,9 +535,6 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
     try { await saveTenantOrder(supabase, propertyId, nextRows.map((row) => row.tenantId)); setNotice('並び順を変更しました。請求書の内容は「保存」で確定してください。'); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'テナント並び順を保存できませんでした'); setNotice(''); }
   };
-  // 明細項目１は、パターン名ではなく実際の請求期間（YYYY/M/D～YYYY/M/D分）を出します。
-  // 期間が決まらないパターン（検針日が未入力など）は、パターン名に未確定と添えます。
-  const periodOptionLabel = (pattern: PeriodPattern) => { const range = periodRangeByPattern[pattern.billing_period_pattern_id]; return periodText(range?.start ?? '', range?.end ?? '') || `${pattern.pattern_name}（期間未確定）`; };
   const invoiceLevelColumns = new Set([0, 1, 2, 4, 5, 6, 7, invoiceNoteColumn]);
   const totalColumns = new Set([5, 6, 7, 12, 15]);
   const visibleColumns = showInvoiceNote ? [...baseColumns.slice(0, 7), invoiceNoteColumn, ...baseColumns.slice(7)] : baseColumns;
@@ -479,9 +542,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
   const cellEditor = (row: InvoiceRow, column: number, summary: InvoiceRow) => {
     const issued = invoiceStatuses[row.invoiceKey]?.state === 'issued';
     if (column === 2) return <div className="invoice-name-subject" ref={editingSubjectInvoiceKey === row.invoiceKey ? subjectEditorRef : undefined}><button type="button" className="invoice-company-name" aria-label={`${summary.values[2]}の件名を編集`} aria-expanded={editingSubjectInvoiceKey === row.invoiceKey} disabled={issued} onClick={() => setEditingSubjectInvoiceKey((current) => current === row.invoiceKey ? null : row.invoiceKey)}>{summary.values[2]}</button>{editingSubjectInvoiceKey === row.invoiceKey && !issued && <div className="invoice-subject-editor"><label>請求書の件名<input aria-label={`${summary.values[2]}の件名`} value={summary.values[3]} onChange={(event) => updateSubject(row.invoiceKey, event.target.value)} /></label></div>}</div>;
-    if (column === 10 && row.id.includes(':manual:')) return <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updateCell(row.id, 10, event.target.value)} />;
-    if (column === 11 && row.id.includes(':manual:')) return <div className="invoice-manual-line-cell"><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</div>;
-    if (column === 10) return <select className="invoice-due-pattern" aria-label={`請求期間パターン ${row.id}`} title={row.values[10]} value={periodPatternByRow[row.id] ?? ''} disabled={issued} onChange={(event) => selectPeriodPattern(row.id, event.target.value)}><option value="">未設定</option>{periodPatterns.map((pattern) => <option key={pattern.billing_period_pattern_id} value={pattern.billing_period_pattern_id}>{periodOptionLabel(pattern)}</option>)}</select>;
+    if (column === 10) return <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)} />;
+    if (column === 11 && row.id.includes(':manual:')) return <div className="invoice-manual-line-cell"><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && !row.guaranteeFeeId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</div>;
     // 税区分は課税・非課税・不課税から選びます。課税の明細だけ税率10%で、消費税の対象になります。
     if (column === 18) return <select className="invoice-due-pattern" aria-label={`税区分 ${row.id}`} value={row.values[18]} disabled={issued} onChange={(event) => updateCell(row.id, 18, event.target.value)}>{!taxCategories.includes(row.values[18] as (typeof taxCategories)[number]) && <option value={row.values[18]}>{row.values[18] || '未設定'}</option>}{taxCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select>;
     const invoiceLevel = invoiceLevelColumns.has(column);
@@ -491,12 +553,14 @@ function MonthlyInvoicePage({ propertyId, propertyName, period }: { propertyId: 
   return <section className="invoice-creation-page"><header className="invoice-creation-heading"><div><p className="section-kicker">INVOICE CSV</p><h3>請求書作成</h3><p>{propertyName}・{calendarYear}年{period.month}月分</p><p className="invoice-save-state">{savedAt ? `保存済み：${savedAtText(savedAt)}` : '未保存（最新データから作成）'}{dirty ? '・未保存の変更あり' : ''}</p></div><div className="invoice-date-panel">
       <section><h4>入金期限</h4>{duePatterns.length ? <ul>{duePatterns.map((pattern) => <li key={pattern.billing_due_date_pattern_id}><span title={duePatternLabel(pattern)}>{duePatternMark(pattern)}</span><input value={dueDateByPattern[pattern.billing_due_date_pattern_id] ?? ''} disabled={!rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued' && duePatternByInvoice[row.invoiceKey] === pattern.billing_due_date_pattern_id)} placeholder="YYYY/M/D" aria-label={`入金期限 ${duePatternLabel(pattern)}`} onChange={(event) => changeDueDate(pattern.billing_due_date_pattern_id, event.target.value)} /></li>)}</ul> : <p>契約情報の請求条件で設定してください</p>}</section>
     </div>
-    <div className="invoice-creation-actions"><div className="invoice-note-field"><label><input type="checkbox" checked={showInvoiceNote} disabled={Object.keys(invoiceStatuses).length > 0} onChange={(event) => setInvoiceNoteEnabled(event.target.checked)} />請求書備考を表示</label><input value={invoiceNote} disabled={!showInvoiceNote || Object.keys(invoiceStatuses).length > 0} onChange={(event) => updateInvoiceNote(event.target.value)} placeholder="全請求書共通の備考" /></div><button type="button" className="secondary-button" disabled={loading || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={() => { setNewRowInvoiceKey(rows.find((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')?.invoiceKey ?? ''); setAddingRow(true); }}>行を追加</button><button type="button" className="secondary-button" disabled={loading || saving || !propertyId || Object.keys(invoiceStatuses).length > 0} onClick={() => void rebuild()}>最新データで作り直す</button><button type="button" className="primary-button" disabled={loading || saving || !dirty || !propertyId} onClick={() => void save(false)}>{saving ? '自動保存中…' : dirty ? '今すぐ保存' : '保存済み'}</button><button type="button" className="primary-button" disabled={loading || saving || dirty || !exportableInvoiceKeys(currentSheet()).length} onClick={() => void exportCsv()}>CSVを出力</button></div></header>
+    <div className="invoice-creation-actions"><div className="invoice-note-field"><label><input type="checkbox" checked={showInvoiceNote} disabled={Object.keys(invoiceStatuses).length > 0} onChange={(event) => setInvoiceNoteEnabled(event.target.checked)} />請求書備考を表示</label><input value={invoiceNote} disabled={!showInvoiceNote || Object.keys(invoiceStatuses).length > 0} onChange={(event) => updateInvoiceNote(event.target.value)} placeholder="全請求書共通の備考" /></div><button type="button" className="secondary-button" disabled={loading || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={() => { setNewRowInvoiceKey(rows.find((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')?.invoiceKey ?? ''); setAddingRow(true); }}>行を追加</button><button type="button" className="secondary-button" disabled={loading || saving || !propertyId || Object.keys(invoiceStatuses).length > 0} onClick={() => void rebuild()}>最新データで作り直す</button><button type="button" className="primary-button" disabled={loading || saving || !dirty || !propertyId} onClick={() => void save(false)}>{saving ? '自動保存中…' : dirty ? '今すぐ保存' : '保存済み'}</button><button type="button" className="primary-button" disabled={loading || saving || dirty || (!Object.values(invoiceStatuses).some((status) => status.state === 'issued') && (!invoiceSettingsReady || !exportableInvoiceKeys(currentSheet()).length))} onClick={() => { if (Object.values(invoiceStatuses).some((status) => status.state === 'issued')) { void cancelConfirmation(); return; } setPlannedIssueDate(invoiceIssueDate || adjustedInvoiceIssueDate(calendarYear, period.month, invoiceIssueDay, invoiceIssueMonthOffset)); setConfirmOpen(true); setError(''); }}>{Object.values(invoiceStatuses).some((status) => status.state === 'issued') ? '確定取消' : '確定'}</button></div></header>
+    {invoiceSettingsError && <p className="invoice-creation-notice invoice-creation-error" role="alert">{invoiceSettingsError}</p>}
     {error && <p className="invoice-creation-notice invoice-creation-error">{error}</p>}
     {notice && <p className="invoice-creation-notice">{notice}</p>}
     {meterNotice && <p className="invoice-creation-notice invoice-creation-error">{meterNotice}</p>}
     {termsNotice && <p className="invoice-creation-notice invoice-creation-error">{termsNotice}</p>}
     <div className="invoice-creation-table-wrap invoice-csv-table-wrap"><table className="invoice-csv-table" style={{ width: tableWidth }}><colgroup><col className="invoice-drag-column" />{visibleColumns.map((column) => <col key={column} style={{ width: columnWidths[column] }} />)}<col className="invoice-status-column" /></colgroup><thead><tr className="invoice-total-row" ref={totalRowRef}><th />{visibleColumns.map((column) => <th key={`total-${column}`} className={cellClass(column)}>{column === visibleColumns[0] ? <span>表示中合計</span> : totalColumns.has(column) ? <strong>{yen.format(totals[column as keyof typeof totals])}</strong> : null}</th>)}<th className="invoice-status-heading" /></tr><tr><th style={{ top: totalRowHeight }} aria-label="並べ替え" />{visibleColumns.map((column) => <th key={column} style={{ top: totalRowHeight }}>{column === 10 || column === 11 ? <MultiSelectFilter label={screenHeaders[column]} options={column === 10 ? lineItem1Options : lineItem2Options} selected={column === 10 ? lineItem1Filter : lineItem2Filter} onChange={column === 10 ? setLineItem1Filter : setLineItem2Filter} /> : headerLabel(column)}<button type="button" className="invoice-column-resizer" aria-label={`${screenHeaders[column]}の列幅を変更`} onPointerDown={(event) => startColumnResize(column, event)} /></th>)}<th className="invoice-status-heading" style={{ top: totalRowHeight }}>発行状態</th></tr></thead><tbody>{loading ? <tr><td colSpan={visibleColumns.length + 2} className="invoice-creation-empty">レントロールを読み込み中…</td></tr> : !filteredRows.length ? <tr><td colSpan={visibleColumns.length + 2} className="invoice-creation-empty">条件に一致する固定費の契約データがありません。</td></tr> : filteredRows.map((row) => { const firstVisible = firstVisibleRowIds.has(row.id); const summary = invoiceSummaryByKey.get(row.invoiceKey) ?? row; const invoiceIndex = visibleInvoiceKeys.indexOf(row.invoiceKey); return <tr key={row.id} className={[firstVisible ? 'invoice-start-row' : 'invoice-continuation-row', invoiceStatuses[row.invoiceKey]?.state === 'issued' ? 'invoice-issued-row' : '', dragInvoiceKey === row.invoiceKey ? 'invoice-card-dragging' : '', dropBeforeInvoice === invoiceIndex && firstVisible ? 'invoice-card-drop-before' : '', dropBeforeInvoice === invoiceIndex + 1 && invoiceIndex === visibleInvoiceKeys.length - 1 ? 'invoice-card-drop-after' : ''].filter(Boolean).join(' ')} onDragOver={(event) => dragInvoiceOver(event, row.invoiceKey)} onDrop={(event) => void dropInvoice(event)}>{firstVisible && <td className="invoice-drag-cell" rowSpan={visibleRowCountByInvoice.get(row.invoiceKey) ?? 1}><span className="invoice-drag-handle" draggable={Object.keys(invoiceStatuses).length === 0} title="請求書ごとドラッグして並べ替え" aria-label={`請求書番号${summary.values[0]}を並べ替え`} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.invoiceKey); setDragInvoiceKey(row.invoiceKey); }} onDragEnd={endInvoiceDrag}>⋮⋮</span></td>}{visibleColumns.map((column) => <td key={`${row.id}-${column}`} className={`${cellClass(column)} ${column === 14 ? `invoice-unit-price-cell ${unitPriceClass(row.values[14])}` : ''}`.trim()}>{invoiceLevelColumns.has(column) && !firstVisible ? null : cellEditor(row, column, summary)}</td>)}{firstVisible && <td className="invoice-status-cell" rowSpan={visibleRowCountByInvoice.get(row.invoiceKey) ?? 1}>{invoiceStatuses[row.invoiceKey] && <div className="invoice-issue-state"><span>{invoiceStatuses[row.invoiceKey].state === 'issued' ? '請求済み' : '再発行編集中'}</span>{invoiceStatuses[row.invoiceKey].state === 'issued' && <button type="button" disabled={saving || dirty} onClick={() => void beginReissue(row.invoiceKey)}>再発行</button>}</div>}</td>}</tr>; })}</tbody></table></div>
+    {confirmOpen && <div className="invoice-row-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget && !saving) setConfirmOpen(false); }}><div className="invoice-row-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-confirm-title"><header><div><p className="section-kicker">INVOICE CONFIRMATION</p><h3 id="invoice-confirm-title">請求書を確定</h3></div><button type="button" aria-label="閉じる" disabled={saving} onClick={() => setConfirmOpen(false)}>×</button></header><div className="invoice-row-modal-fields"><label className="invoice-row-modal-wide">請求書発行予定日<input type="date" value={plannedIssueDate} onChange={(event) => setPlannedIssueDate(event.target.value)} /></label><p className="invoice-row-modal-wide">土日祝は前営業日に調整します。月初で前営業日が前月になる場合は後営業日に調整します。</p><div className="invoice-row-modal-wide"><strong>ワークフローのフロー確認</strong><p>一次確認者：{firstReviewerName}。総務経理部の承認者を含むフローは準備中です。現時点では開始されません。</p></div></div><footer><button type="button" className="secondary-button" disabled={saving} onClick={() => setConfirmOpen(false)}>キャンセル</button><button type="button" className="primary-button" disabled={saving || !plannedIssueDate} onClick={() => void exportCsv()}>{saving ? '確定中…' : '確定してCSV出力'}</button></footer></div></div>}
     {addingRow && <div className="invoice-row-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) setAddingRow(false); }}><div className="invoice-row-modal" role="dialog" aria-modal="true" aria-labelledby="invoice-row-modal-title"><header><div><p className="section-kicker">INVOICE LINE</p><h3 id="invoice-row-modal-title">明細行を追加</h3></div><button type="button" aria-label="閉じる" onClick={() => setAddingRow(false)}>×</button></header><div className="invoice-row-modal-fields"><label className="invoice-row-modal-wide">追加先の請求書<select value={newRowInvoiceKey} onChange={(event) => setNewRowInvoiceKey(event.target.value)}>{[...invoiceSummaryByKey].filter(([key]) => invoiceStatuses[key]?.state !== 'issued').map(([key, row]) => <option key={key} value={key}>{row.values[0]}　{row.values[2]}（{row.values[1]}）</option>)}</select></label>{([10, 11, 12, 13, 14, 15, 18, 20] as const).map((column) => <label key={column} className={column === 10 || column === 11 || column === 20 ? 'invoice-row-modal-wide' : ''}>{screenHeaders[column]}{column === 11 ? <select value={newRowValues[11] ?? ''} onChange={(event) => setNewRowValues((current) => ({ ...current, 11: event.target.value }))}><option value=''>選択してください</option>{availableLineItems.map((item) => <option key={item} value={item}>{item}</option>)}</select> : column === 18 ? <select value={newRowValues[column] ?? '課税'} onChange={(event) => setNewRowValues((current) => ({ ...current, [column]: event.target.value }))}>{taxCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select> : <input value={newRowValues[column] ?? ''} placeholder={column === 10 ? 'YYYY/M/D～YYYY/M/D分' : undefined} onChange={(event) => setNewRowValues((current) => ({ ...current, [column]: event.target.value }))} />}</label>)}<label className="invoice-row-modal-wide invoice-row-repeat"><input type="checkbox" checked={repeatNewRow} onChange={(event) => setRepeatNewRow(event.target.checked)} />次月以降も記載する</label></div><footer><button type="button" className="secondary-button" onClick={() => setAddingRow(false)}>キャンセル</button><button type="button" className="primary-button" onClick={addManualRow}>行を追加</button></footer></div></div>}
   </section>;
 }

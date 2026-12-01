@@ -1,0 +1,20 @@
+.global-payment-import { padding: 18px; border: 1px solid #e0e7f0; border-radius: 10px; background: white; color: #52647c; }
+.global-payment-import header h3 { margin: 3px 0 8px; color: #2b405d; }
+.global-payment-import header p { margin: 0 0 12px; font-size: 12px; }
+.global-payment-import-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; margin: 16px 0; }
+.global-payment-import-controls label { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; }
+.global-payment-import-controls input { font: inherit; }
+.global-payment-dropzone { min-height: 240px; padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; box-sizing: border-box; border: 2px dashed #83a9d0; border-radius: 12px; background: #f5faff; color: #305a83; text-align: center; cursor: pointer; transition: background .15s, border-color .15s; }
+.global-payment-dropzone:hover, .global-payment-dropzone.is-dragging { border-color: #1767bb; background: #e5f2ff; }
+.global-payment-dropzone:focus-visible { outline: 3px solid #1767bb; outline-offset: 3px; }
+.global-payment-dropzone.is-disabled { opacity: .55; cursor: default; }
+.global-payment-dropzone strong { font-size: 17px; }
+.global-payment-dropzone span, .global-payment-dropzone small { font-size: 12px; }
+.global-payment-dropzone-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: #dcecff; color: #1767bb; font-size: 28px !important; font-weight: 700; }
+.global-payment-file-input { display: none; }
+.global-payment-import-status, .global-payment-import-error { padding: 9px 11px; border-radius: 6px; font-size: 12px; }
+.global-payment-import-status { color: #275c42; background: #eaf7ef; }
+.global-payment-import-error { color: #a52d2d; background: #fff0f0; }
+.global-payment-import-list { max-height: 300px; overflow: auto; margin: 12px 0; }
+.global-payment-import-list table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.global-payment-import-list th, .global-payment-import-list td { padding: 7px 10px; border-bottom: 1px solid #e7edf4; text-align: left; }

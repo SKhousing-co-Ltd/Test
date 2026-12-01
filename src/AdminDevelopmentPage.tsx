@@ -3,7 +3,12 @@ import './AdminDevelopmentPage.css';
 
 const features = [
   { key: 'deposits', title: '敷金管理', description: '新規入居時の敷金管理と請求に関する画面', path: '/admin/development/deposits' },
+  { key: 'guarantee-fees', title: '初回保証委託料管理', description: '初回請求、入金、保証会社への支払とテナントコード切替を管理します。', path: '/admin/development/guarantee-fees' },
   { key: 'brokerage-fees', title: '仲介料管理', description: '仲介料の管理に関する画面', path: '/admin/development/brokerage-fees' },
+  { key: 'garage-certificates', title: '車庫証明発行管理', description: '発行・請求履歴を登録します。', path: '/admin/development/garage-certificates' },
+  { key: 'security-cards', title: 'セキュリティカード発注管理', description: '発注履歴と物件別の請求単価を管理します。', path: '/admin/development/security-cards' },
+  { key: 'vending-machines', title: '自販機管理', description: 'ビル別に会社・台数・料率を登録し、月次フィーと入金を照合します。', path: '/admin/development/vending-machines' },
+  { key: 'utility-trends', title: '公共料金推移', description: '確定済みの検針金額と使用量を月別に確認します。', path: '/admin/development/utility-trends' },
 ] as const;
 
 export function AdminDevelopmentHomePage() {

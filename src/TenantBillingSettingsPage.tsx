@@ -1,5 +1,6 @@
-import { useEffect, useState, type DragEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
+import { AssetTenantBillingSettings } from './AssetTenantBillingSettings';
 import "./TenantBillingSettingsPage.css";
 
 type ChargeType = {
@@ -8,6 +9,9 @@ type ChargeType = {
   sort_order: number;
   is_active: boolean;
   utility_kind: "" | "electricity" | "water" | "gas" | null;
+  is_fixed_charge: boolean;
+  revenue_account_code: string | null;
+  revenue_subaccount_code: string | null;
 };
 const defaultChargeTypes: ChargeType[] = [
   ["rent", "賃料"],
@@ -23,6 +27,9 @@ const defaultChargeTypes: ChargeType[] = [
   sort_order: index + 1,
   is_active: true,
   utility_kind: "",
+  is_fixed_charge: ["賃料", "共益費", "駐車料"].includes(name),
+  revenue_account_code: name === "その他" ? null : "4100",
+  revenue_subaccount_code: name === "その他" ? null : "1",
 }));
 const localTypesKey = "tenant-billing-charge-types";
 const utilityLabels: Record<string, string> = {
@@ -56,6 +63,7 @@ const move = (items: ChargeType[], sourceId: string, targetId: string) => {
 };
 
 export function TenantBillingSettingsPage() {
+  const [tab, setTab] = useState<'types' | 'assets'>('types');
   const [chargeTypes, setChargeTypes] = useState<ChargeType[]>([]);
   const [chargeTypeName, setChargeTypeName] = useState("");
   const [utilityKind, setUtilityKind] =
@@ -64,6 +72,10 @@ export function TenantBillingSettingsPage() {
   const [isDatabaseAvailable, setIsDatabaseAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
+  const [savingTypeId, setSavingTypeId] = useState("");
+  const chargeTypesRef = useRef(chargeTypes);
+  const revenueTimers = useRef<Record<string, number>>({});
+  chargeTypesRef.current = chargeTypes;
   const saveLocal = (types: ChargeType[]) => {
     localStorage.setItem(localTypesKey, JSON.stringify(types));
     setChargeTypes(types);
@@ -75,7 +87,7 @@ export function TenantBillingSettingsPage() {
         const result = await supabase
           .from("billing_charge_type")
           .select(
-            "billing_charge_type_id, charge_type_name, sort_order, is_active, utility_kind",
+            "billing_charge_type_id, charge_type_name, sort_order, is_active, utility_kind, is_fixed_charge, revenue_account_code, revenue_subaccount_code",
           )
           .order("sort_order");
         if (!result.error) {
@@ -106,9 +118,12 @@ export function TenantBillingSettingsPage() {
           charge_type_name: name,
           sort_order: chargeTypes.length + 1,
           utility_kind: utilityKind || null,
+          is_fixed_charge: false,
+          revenue_account_code: name === "その他" ? null : "4100",
+          revenue_subaccount_code: name === "その他" ? null : "1",
         })
         .select(
-          "billing_charge_type_id, charge_type_name, sort_order, is_active, utility_kind",
+          "billing_charge_type_id, charge_type_name, sort_order, is_active, utility_kind, is_fixed_charge, revenue_account_code, revenue_subaccount_code",
         )
         .single();
       if (error) {
@@ -125,6 +140,9 @@ export function TenantBillingSettingsPage() {
           sort_order: chargeTypes.length + 1,
           is_active: true,
           utility_kind: utilityKind,
+          is_fixed_charge: false,
+          revenue_account_code: name === "その他" ? null : "4100",
+          revenue_subaccount_code: name === "その他" ? null : "1",
         },
       ]);
     setChargeTypeName("");
@@ -148,6 +166,22 @@ export function TenantBillingSettingsPage() {
     );
     if (results.some((result) => result.error))
       setNotice("請求種別の並び順を保存できませんでした。");
+  };
+  const saveRevenueSetting = async (type: ChargeType) => {
+    if (!isDatabaseAvailable || !supabase) { saveLocal(chargeTypesRef.current); setNotice("会計設定をローカルに保存しました。"); return; }
+    if (type.charge_type_name !== "その他" && !/^\d+$/.test(type.revenue_account_code ?? "")) { setNotice("売上科目コードは数字で入力してください。"); return; }
+    if (type.revenue_subaccount_code && !/^\d+$/.test(type.revenue_subaccount_code)) { setNotice("補助科目コードは数字で入力してください。"); return; }
+    setSavingTypeId(type.billing_charge_type_id);
+    const { error } = await supabase.from("billing_charge_type").update({ is_fixed_charge: type.is_fixed_charge, revenue_account_code: type.charge_type_name === "その他" ? null : type.revenue_account_code, revenue_subaccount_code: type.charge_type_name === "その他" ? null : type.revenue_subaccount_code || null }).eq("billing_charge_type_id", type.billing_charge_type_id);
+    setSavingTypeId("");
+    setNotice(error ? `会計設定を保存できませんでした: ${error.message}` : `${type.charge_type_name}の会計設定を保存しました。`);
+  };
+  const updateRevenueDraft = (id: string, patch: Partial<ChargeType>) => {
+    const next = chargeTypesRef.current.map((type) => type.billing_charge_type_id === id ? { ...type, ...patch } : type);
+    chargeTypesRef.current = next; setChargeTypes(next);
+    if (revenueTimers.current[id]) window.clearTimeout(revenueTimers.current[id]);
+    const changed = next.find((type) => type.billing_charge_type_id === id);
+    if (changed) revenueTimers.current[id] = window.setTimeout(() => { void saveRevenueSetting(changed); }, 500);
   };
   const deleteChargeType = async (type: ChargeType) => {
     if (isDatabaseAvailable && supabase) {
@@ -176,11 +210,11 @@ export function TenantBillingSettingsPage() {
         <div>
           <p className="section-kicker">SETTINGS</p>
           <h2>テナント請求設定</h2>
-          <p>
-            テナント請求で共通利用する請求種別を管理します。明細項目は各物件の「請求設定」で登録します。
-          </p>
+          <p>請求種別と、ビルごとの請求担当者・一次確認者・発行日を設定します。</p>
         </div>
       </section>
+      <nav className="tenant-billing-settings-tabs" aria-label="テナント請求設定"><button type="button" className={tab === 'types' ? 'active' : ''} onClick={() => setTab('types')}>請求種別</button><button type="button" className={tab === 'assets' ? 'active' : ''} onClick={() => setTab('assets')}>ビルごとの請求設定</button></nav>
+      {tab === 'assets' ? <AssetTenantBillingSettings /> : <>
       {!isDatabaseAvailable && !loading && (
         <p className="tenant-billing-settings-notice">
           現在はローカル表示用の仮データです。データベース移行後は組織共通の設定として保存されます。
@@ -236,6 +270,9 @@ export function TenantBillingSettingsPage() {
                   <th />
                   <th>請求種別</th>
                   <th>公共料金設定</th>
+                  <th>固定費</th>
+                  <th>売上科目</th>
+                  <th>補助科目</th>
                   <th>状態</th>
                   <th />
                 </tr>
@@ -243,7 +280,7 @@ export function TenantBillingSettingsPage() {
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={5}>読み込み中…</td>
+                    <td colSpan={8}>読み込み中…</td>
                   </tr>
                 ) : (
                   chargeTypes.map((type) => (
@@ -282,10 +319,14 @@ export function TenantBillingSettingsPage() {
                         <strong>{type.charge_type_name}</strong>
                       </td>
                       <td>{utilityLabels[type.utility_kind ?? ""] ?? "—"}</td>
+                      <td><input type="checkbox" aria-label={`${type.charge_type_name}を固定費に設定`} checked={type.is_fixed_charge} onChange={(event) => updateRevenueDraft(type.billing_charge_type_id, { is_fixed_charge: event.target.checked })} /></td>
+                      <td>{type.charge_type_name === "その他" ? "各管理表で設定" : <input className="tenant-billing-account-input" aria-label={`${type.charge_type_name}の売上科目`} inputMode="numeric" value={type.revenue_account_code ?? ""} onChange={(event) => updateRevenueDraft(type.billing_charge_type_id, { revenue_account_code: event.target.value })} />}</td>
+                      <td>{type.charge_type_name === "その他" ? "—" : <input className="tenant-billing-account-input" aria-label={`${type.charge_type_name}の売上補助科目`} inputMode="numeric" value={type.revenue_subaccount_code ?? ""} onChange={(event) => updateRevenueDraft(type.billing_charge_type_id, { revenue_subaccount_code: event.target.value })} />}</td>
                       <td>
                         <span>{type.is_active ? "有効" : "無効"}</span>
                       </td>
                       <td>
+                        {savingTypeId === type.billing_charge_type_id && <small>保存中…</small>}
                         <button
                           type="button"
                           className="tenant-billing-delete"
@@ -302,6 +343,7 @@ export function TenantBillingSettingsPage() {
           </div>
         </section>
       </div>
+      </>}
     </section>
   );
 }

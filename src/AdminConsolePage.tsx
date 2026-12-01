@@ -17,7 +17,6 @@ const adminItems = [
   { to: '/accounts', icon: '♙', title: 'アカウント管理', description: '利用者、担当者、権限、利用状態を管理します。', category: 'ユーザー・権限' },
   { to: '/admin/user-feedback', icon: '✉', title: '利用者の意見', description: '利用者から寄せられた意見と添付画像を確認します。', category: '利用者サポート' },
   { to: '/admin/assets', icon: '⌂', title: '物件登録', description: '物件の基本情報を登録・更新します。', category: '物件マスタ' },
-  { to: '/settings/assets', icon: '▤', title: 'アセット設定', description: '業務画面で使う物件や表示条件を設定します。', category: '表示・利用設定' },
   { to: '/settings/tenant-billing', icon: '⚙', title: 'テナント請求設定', description: 'テナント請求に関するシステム設定を管理します。', category: '請求設定' },
   { to: '/admin/schema-explorer', icon: '◎', title: 'スキーマ探索', description: 'データベースのテーブル構成と関連を確認します。', category: 'システム情報' },
   { to: '/admin/case-progress-migration', icon: '⇄', title: '案件移行検証', description: '案件移行データの確認と検証を行います。', category: 'データ移行' },
@@ -29,6 +28,10 @@ const routeTitles = new Map([
   ...adminItems.map((item) => [item.to, item.title] as const),
   ['/admin/development/deposits', '敷金管理'],
   ['/admin/development/brokerage-fees', '仲介料管理'],
+  ['/admin/development/garage-certificates', '車庫証明発行管理'],
+  ['/admin/development/security-cards', 'セキュリティカード発注管理'],
+  ['/admin/development/vending-machines', '自販機管理'],
+  ['/admin/development/utility-trends', '公共料金推移'],
 ]);
 
 export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConsoleProfile; onSignOut: () => Promise<void> }) {
