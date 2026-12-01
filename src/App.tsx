@@ -254,6 +254,8 @@ function AdminContractPage({ role }: { role: AccountRole }) {
 }
 
 function AuthPage({ adminAccessDenied = false }: { adminAccessDenied?: boolean }) {
+  const [testEmail, setTestEmail] = useState('tester@local.test');
+  const [testPassword, setTestPassword] = useState('');
   const [error, setError] = useState(() => new URLSearchParams(window.location.search).has('error')
     ? 'Googleログインを完了できませんでした。@sk-housing.jp のアカウントを選択して再度お試しください。'
     : '');
@@ -294,6 +296,19 @@ function AuthPage({ adminAccessDenied = false }: { adminAccessDenied?: boolean }
           {isSubmitting ? 'Googleへ接続中…' : <><GoogleMark />Googleアカウントでログイン</>}
         </button>
         <div className="auth-console-entry"><button className="auth-console-button" type="button" onClick={() => void signInWithGoogle('admin-console')} disabled={isSubmitting || !isSupabaseConfigured}>{isSubmitting ? 'Googleへ接続中…' : '管理者コンソールにログイン'}</button></div>
+        {import.meta.env.DEV && import.meta.env.VITE_TEST_AUTH === 'true' && <form onSubmit={async (event) => {
+          event.preventDefault();
+          setIsSubmitting(true);
+          setError('');
+          const { error: loginError } = await supabase!.auth.signInWithPassword({ email: testEmail, password: testPassword });
+          setIsSubmitting(false);
+          if (loginError) setError(loginError.message);
+        }} style={{ display: 'grid', gap: 8, marginTop: 20 }}>
+          <strong>ローカル検証用ログイン</strong>
+          <input aria-label="検証用メール" type="email" value={testEmail} onChange={(event) => setTestEmail(event.target.value)} required />
+          <input aria-label="検証用パスワード" type="password" value={testPassword} onChange={(event) => setTestPassword(event.target.value)} required />
+          <button className="primary-button full" type="submit" disabled={isSubmitting}>ログイン</button>
+        </form>}
         <p className="demo-note">@sk-housing.jp のGoogle Workspaceアカウントをご利用ください。アカウントの発行はシステム管理者へお問い合わせください。</p>
       </div>
     </section>
