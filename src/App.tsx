@@ -46,6 +46,7 @@ const PropertyProfitabilityPage = lazy(() => import('./PropertyProfitabilityPage
 const PropertyAcquisitionPlanPage = lazy(() => import('./PropertyAcquisitionPlanPage').then((module) => ({ default: module.PropertyAcquisitionPlanPage })));
 const RentRollReconciliationPage = lazy(() => import('./RentRollReconciliationPage').then((module) => ({ default: module.RentRollReconciliationPage })));
 const UserFeedbackAdminPage = lazy(() => import('./UserFeedbackAdminPage').then((module) => ({ default: module.UserFeedbackAdminPage })));
+const AppsuiteRequestRoutingPage = lazy(() => import('./AppsuiteRequestRoutingPage').then((module) => ({ default: module.AppsuiteRequestRoutingPage })));
 
 type ContractStatus = '起案' | '審査' | '契約書作成' | '締結' | '完了';
 type ContractType = '新規' | '更新';
@@ -78,6 +79,7 @@ type LeaseContractRow = {
 };
 
 type AccountStatus = 'pending' | 'active' | 'suspended';
+type Department = { department_id: string; department_name: string };
 
 type Employee = {
   employee_id: string;
@@ -117,7 +119,7 @@ function App() {
     if (blockUi) setIsLoading(true);
     const { data, error } = await supabase
       .from('user_profiles')
-      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at, employee:employee_master(employee_name, department:department_master(department_name))')
+      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at, employee:employee_master(employee_name, department:department_master!employee_master_department_id_fkey(department_name))')
       .eq('user_id', nextSession.user.id)
       .maybeSingle();
     if (requestId !== profileRequestIdRef.current || currentUserIdRef.current !== requestedUserId) return;
@@ -169,28 +171,29 @@ function App() {
           <Route path="/change-password" element={<InitialPasswordChangePage onComplete={() => loadProfile(session, true)} />} />
           <Route element={<PortalLayout profile={profile!} onSignOut={signOut} />}>
             <Route path="/dashboard" element={<OperationsDashboard userName={profile?.employee?.employee_name ?? profile?.email ?? 'ユーザー'} />} />
-            <Route path="/financial" element={<FinancialPage canManage={profile?.role === 'admin' || profile?.role === 'manager'} />} />
+            <Route path="/financial" element={<FinancialPage canManage />} />
             <Route path="/property-profitability" element={<PropertyProfitabilityPage />} />
             <Route path="/property-profitability/plan" element={<PropertyAcquisitionPlanPage />} />
-            <Route path="/procurement" element={<ProcurementPage canEdit={profile?.role !== 'viewer'} canManageVendors={profile?.role === 'admin' || profile?.role === 'manager'} />} />
-            <Route path="/rent-roll" element={<RentRollPage capabilities={contractCapabilitiesForRole(profile?.role ?? 'viewer')} />} />
+            <Route path="/procurement" element={<ProcurementPage canEdit canManageVendors />} />
+            <Route path="/rent-roll" element={<RentRollPage capabilities={contractCapabilitiesForRole(profile?.role ?? 'user')} />} />
             <Route path="/contract-information" element={<ContractInformationPage canEditBillingTerms={canEditContractBillingTerms} />} />
-            <Route path="/admin/contracts" element={<AdminContractPage role={profile?.role ?? 'viewer'} />} />
-            <Route path="/billing-codes" element={<TenantBillingPage canEdit={profile?.role !== 'viewer'} canManageSettings={profile?.role === 'admin'} />} />
-            <Route path="/parking" element={<ParkingPage canManage={profile?.role === 'admin' || profile?.role === 'manager'} />} />
-            <Route path="/change-requests" element={<ChangeRequestWorkbenchPage role={profile?.role ?? 'viewer'} />} />
+            <Route path="/admin/contracts" element={<AdminContractPage role={profile?.role ?? 'user'} />} />
+            <Route path="/billing-codes" element={<TenantBillingPage canEdit canManageSettings={profile?.role === 'admin'} />} />
+            <Route path="/parking" element={<ParkingPage canManage />} />
+            <Route path="/change-requests" element={<ChangeRequestWorkbenchPage role={profile?.role ?? 'user'} />} />
             <Route path="/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
             <Route path="/appsuite-sync" element={<AppsuiteSyncPage isAdmin={profile?.role === 'admin'} />} />
             <Route path="/approval-inventory" element={<ApprovalInventoryPage />} />
             <Route path="/leasing-map" element={<LeasingMapPage />} />
-            <Route path="/contracts" element={<ContractWorkflowPage role={profile?.role ?? 'viewer'} canComplete={profile?.role === 'admin' || (profile?.role !== 'viewer' && isAccountingDepartment)} />} />
+            <Route path="/contracts" element={<ContractWorkflowPage role={profile?.role ?? 'user'} canComplete={profile?.role === 'admin' || isAccountingDepartment} />} />
             <Route path="/contract-documents" element={<ContractDocumentPage />} />
             <Route path="/contracts/:contractId/document" element={<ContractDocumentPage />} />
-            <Route path="/case-progress-migration" element={<AdminOnly role={profile?.role ?? 'viewer'}><CaseProgressMigrationPage /></AdminOnly>} />
+            <Route path="/case-progress-migration" element={<AdminOnly role={profile?.role ?? 'user'}><CaseProgressMigrationPage /></AdminOnly>} />
             <Route path="/admin/contract-billing-bulk" element={<ContractBillingBulkPage canEdit={canEditContractBillingTerms} />} />
           </Route>
-          <Route element={<AdminConsoleOnly role={profile?.role ?? 'viewer'}><AdminConsoleLayout profile={profile!} onSignOut={signOut} /></AdminConsoleOnly>}>
-            <Route path="/admin-console" element={<AdminConsoleHomePage />} />
+          <Route element={<AdminConsoleOnly role={profile?.role ?? 'user'}><AdminConsoleLayout profile={profile!} onSignOut={signOut} /></AdminConsoleOnly>}>
+            <Route path="/admin-console" element={<AdminConsoleHomePage role={profile?.role ?? 'user'} />} />
+            <Route path="/admin/appsuite-request-routing" element={<AppsuiteRequestRoutingPage />} />
             <Route path="/admin/development" element={<AdminDevelopmentHomePage />} />
             <Route path="/admin/development/deposits" element={<DepositManagementPage />} />
             <Route path="/admin/development/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
@@ -206,8 +209,8 @@ function App() {
             <Route path="/settings/tenant-billing" element={<TenantBillingSettingsPage />} />
             <Route path="/admin/schema-explorer" element={<SchemaExplorerPage />} />
             <Route path="/admin/case-progress-migration" element={<CaseProgressMigrationPage />} />
-            <Route path="/admin/parking-fee-cleanup" element={<ParkingFeeCleanupPage role={profile?.role ?? 'viewer'} />} />
-            <Route path="/rent-roll/reconciliation" element={<RentRollReconciliationPage capabilities={contractCapabilitiesForRole(profile?.role ?? 'viewer')} />} />
+            <Route path="/admin/parking-fee-cleanup" element={<ParkingFeeCleanupPage role={profile?.role ?? 'user'} />} />
+            <Route path="/rent-roll/reconciliation" element={<RentRollReconciliationPage capabilities={contractCapabilitiesForRole(profile?.role ?? 'user')} />} />
             <Route path="/admin/user-feedback" element={<UserFeedbackAdminPage />} />
           </Route>
         </Route>
@@ -238,7 +241,8 @@ function LoginRoute({ session, profile }: { session: Session | null; profile: Us
 }
 
 function AdminConsoleOnly({ role, children }: { role: AccountRole; children: ReactNode }) {
-  return role === 'admin' ? <>{children}</> : <Navigate to="/login" state={{ adminAccessDenied: true }} replace />;
+  if (role === 'admin') return <>{children}</>;
+  return <Navigate to="/dashboard" replace />;
 }
 
 function AdminOnly({ role, children }: { role: AccountRole; children: ReactNode }) {
@@ -246,7 +250,7 @@ function AdminOnly({ role, children }: { role: AccountRole; children: ReactNode 
 }
 
 function AdminContractPage({ role }: { role: AccountRole }) {
-  return role === 'admin' || role === 'manager' ? <ContractAdminPage /> : <Navigate to="/dashboard" replace />;
+  return role === 'admin' ? <ContractAdminPage /> : <Navigate to="/dashboard" replace />;
 }
 
 function AuthPage({ adminAccessDenied = false }: { adminAccessDenied?: boolean }) {
@@ -304,6 +308,25 @@ function PortalLayout({ profile, onSignOut }: { profile: UserProfile; onSignOut:
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem('sidebar-pinned') !== 'false');
+  const [supportRoutingAlertCount, setSupportRoutingAlertCount] = useState(0);
+  useEffect(() => {
+    if (profile.role !== 'admin' || !supabase) { setSupportRoutingAlertCount(0); return; }
+    const client = supabase;
+    let active = true;
+    const loadAlert = async () => {
+      const { count, error } = await client.from('change_request')
+        .select('change_request_id, source_record:appsuite_record!source_appsuite_record_id!inner(appsuite_record_id)', { count: 'exact', head: true })
+        .eq('source_type', 'desknets').not('appsuite_code', 'is', null)
+        .eq('source_record.president_approval_status', '社長決裁済')
+        .not('source_record.ringi_number', 'is', null).neq('source_record.ringi_number', '')
+        .in('status', ['open', 'in_review', 'on_hold'])
+        .or('assigned_to.is.null,classification_category.eq.unclassified');
+      if (active && !error) setSupportRoutingAlertCount(count ?? 0);
+    };
+    void loadAlert();
+    const timer = window.setInterval(() => void loadAlert(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [profile.role]);
   const pageTitle = location.pathname === '/case-progress-migration' ? '案件移行検証' : location.pathname === '/property-profitability' ? '物件別収益分析' : location.pathname === '/approval-inventory' ? '稟議の棚卸し' : location.pathname === '/appsuite-sync' ? 'AppSuite同期' : location.pathname === '/change-requests' ? '対応依頼' : location.pathname === '/guarantee-fees' ? '初回保証委託料管理' : location.pathname === '/admin/parking-fee-cleanup' ? '駐車料金一括整備' : location.pathname === '/admin/contract-billing-bulk' ? '請求条件一括設定' : location.pathname === '/admin/schema-explorer' ? 'スキーマ探索' : location.pathname === '/admin/case-progress-migration' ? '案件移行検証' : location.pathname === '/settings/assets' ? 'アセット設定' : location.pathname === '/settings/tenant-billing' ? 'テナント請求設定' : location.pathname === '/contracts' ? '契約業務フロー' : location.pathname.startsWith('/contract-documents') || location.pathname.endsWith('/document') ? '契約書作成' : location.pathname === '/accounts' ? 'アカウント管理' : location.pathname === '/billing-codes' ? 'テナント請求' : location.pathname === '/contract-information' ? '契約情報' : location.pathname === '/procurement' ? '発注・請求・支払管理' : location.pathname === '/financial' ? '収支管理' : location.pathname === '/rent-roll' ? 'レントロール' : location.pathname === '/parking' ? '駐車場・駐輪場台帳' : location.pathname === '/leasing-map' ? 'リーシング図面' : 'ダッシュボード';
   const logout = async () => { await onSignOut(); navigate('/login', { replace: true }); };
   const userName = profile.employee?.employee_name ?? profile.email;
@@ -313,12 +336,12 @@ function PortalLayout({ profile, onSignOut }: { profile: UserProfile; onSignOut:
     <aside className="sidebar"><button type="button" className={`sidebar-pin ${sidebarPinned ? 'is-pinned' : 'is-unpinned'}`} aria-pressed={sidebarPinned} aria-label={sidebarPinned ? 'サイドバーのピン留めを解除' : 'サイドバーをピン留め'} title={sidebarPinned ? 'ピン留め中（クリックで解除）' : 'ピン留めする'} onClick={() => updateSidebarPinned(!sidebarPinned)}><span aria-hidden="true">📌</span></button><div className="brand"><span className="brand-mark">要</span><span>KANAME</span></div><p className="workspace-label">WORKSPACE</p>
       <nav><NavLink to="/dashboard" className="nav-item"><span>▦</span>ダッシュボード</NavLink><NavLink to="/property-profitability" className="nav-item"><span>¥</span>物件別収益分析</NavLink><NavLink to="/change-requests" className="nav-item"><span>✓</span>対応依頼</NavLink><NavLink to="/approval-inventory" className="nav-item"><span>☑</span>稟議の棚卸し</NavLink><NavLink to="/billing-codes" className="nav-item"><span>＃</span>テナント請求</NavLink><NavLink to="/rent-roll" end className="nav-item"><span>▤</span>レントロール</NavLink><NavLink to="/contracts" className="nav-item"><span>◇</span>契約業務フロー</NavLink><NavLink to="/contract-documents" className={({ isActive }) => isActive || location.pathname.endsWith('/document') ? 'nav-item active' : 'nav-item'}><span>▤</span>契約書作成</NavLink><NavLink to="/leasing-map" className="nav-item"><span>▱</span>リーシング図面</NavLink></nav>
       <p className="workspace-label">請求支払業務</p><nav><NavLink to="/procurement" className="nav-item"><span>◫</span>発注・請求・支払</NavLink><NavLink to="/financial" className="nav-item"><span>¥</span>収支管理</NavLink></nav>
-      <p className="workspace-label">契約管理</p><nav>{(profile.role === 'admin' || profile.role === 'manager') && <NavLink to="/admin/contracts" className="nav-item"><span>◇</span>契約台帳管理</NavLink>}<NavLink to="/contract-information" className="nav-item"><span>◈</span>契約情報</NavLink><NavLink to="/parking" className="nav-item"><span>Ⓟ</span>駐車場・駐輪場台帳</NavLink></nav>
+      <p className="workspace-label">契約管理</p><nav>{profile.role === 'admin' && <NavLink to="/admin/contracts" className="nav-item"><span>◇</span>契約台帳管理</NavLink>}<NavLink to="/contract-information" className="nav-item"><span>◈</span>契約情報</NavLink><NavLink to="/parking" className="nav-item"><span>Ⓟ</span>駐車場・駐輪場台帳</NavLink></nav>
 
-      {(profile.role === 'admin' || canEditContractBillingTerms) && <><p className="workspace-label">管理者メニュー</p><nav>{profile.role === 'admin' && <><NavLink to="/admin-console" className="nav-item admin-console-entry"><span>⚙</span>管理者コンソール</NavLink><NavLink to="/case-progress-migration" className="nav-item"><span>⇄</span>案件移行検証</NavLink><NavLink to="/appsuite-sync" className="nav-item"><span>⇄</span>AppSuite同期</NavLink></>}{canEditContractBillingTerms && <NavLink to="/admin/contract-billing-bulk" className="nav-item"><span>¥</span>請求条件一括設定</NavLink>}</nav></>}
+      {(profile.role === 'admin' || canEditContractBillingTerms) && <><p className="workspace-label">管理者メニュー</p><nav>{profile.role === 'admin' && <><NavLink to="/admin-console" className="nav-item admin-console-entry"><span>⚙</span>管理者コンソール</NavLink><NavLink to="/case-progress-migration" className="nav-item"><span>⇄</span>案件移行検証</NavLink><NavLink to="/appsuite-sync" className="nav-item"><span>⇄</span>AppSuite同期</NavLink><NavLink to="/admin/appsuite-request-routing" className="nav-item"><span>⇄</span>対応依頼の分類・担当設定</NavLink></>}{canEditContractBillingTerms && <NavLink to="/admin/contract-billing-bulk" className="nav-item"><span>¥</span>請求条件一括設定</NavLink>}</nav></>}
       <div className="sidebar-footer"><div className="help-card"><span>?</span><div><strong>お困りですか？</strong><small>ヘルプセンターを見る</small></div></div></div>
     </aside>
-    <main className="portal-main"><header className="topbar"><div><p className="breadcrumb">ホーム / {pageTitle}</p><h1>{pageTitle}</h1></div><div className="user-menu"><div className="avatar">{userName.slice(0, 1)}</div><div className="user-name"><strong>{userName}</strong><small>{roleLabel(profile.role)}</small></div><button className="logout-button" onClick={() => void logout()}>ログアウト</button></div></header><div className="page-content"><Suspense fallback={<RouteLoadingFallback />}><Outlet /></Suspense></div></main><UserFeedbackWidget />
+    <main className="portal-main"><header className="topbar"><div><p className="breadcrumb">ホーム / {pageTitle}</p><h1>{pageTitle}</h1></div><div className="user-menu">{supportRoutingAlertCount > 0 && <NavLink to="/change-requests" className="support-request-alert" role="status">対応依頼の確認 {supportRoutingAlertCount}件</NavLink>}<div className="avatar">{userName.slice(0, 1)}</div><div className="user-name"><strong>{userName}</strong><small>{roleLabel(profile.role)}</small></div><button className="logout-button" onClick={() => void logout()}>ログアウト</button></div></header><div className="page-content"><Suspense fallback={<RouteLoadingFallback />}><Outlet /></Suspense></div></main><UserFeedbackWidget />
   </div>;
 }
 
@@ -360,6 +383,8 @@ function InitialPasswordChangePage({ onComplete }: { onComplete: () => Promise<v
 function AccountManagementPage({ currentUserId }: { currentUserId: string }) {
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [departmentAssignments, setDepartmentAssignments] = useState<Record<string, string[]>>({});
   const [selected, setSelected] = useState<UserProfile | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [filter, setFilter] = useState<AccountStatus | 'all'>('all');
@@ -370,20 +395,27 @@ function AccountManagementPage({ currentUserId }: { currentUserId: string }) {
   const loadData = async () => {
     if (!supabase) return;
     setIsLoading(true);
-    const [profileResult, employeeResult, identityResult] = await Promise.all([
+    const [profileResult, employeeResult, departmentResult, assignmentResult, identityResult] = await Promise.all([
       supabase.from('user_profiles').select('user_id, employee_id, email, role, account_status, approved_at, created_at, employee:employee_master(employee_name)').order('created_at', { ascending: false }),
-      supabase.from('employee_master').select('employee_id, employee_name, email, employment_status, department:department_master(department_name)').order('employee_name'),
+      supabase.from('employee_master').select('employee_id, employee_name, email, employment_status, department:department_master!employee_master_department_id_fkey(department_name)').order('employee_name'),
+      supabase.from('department_master').select('department_id, department_name').in('department_name', ['管理部', '営業部', '総務経理部', '不動産部']).order('department_name'),
+      supabase.from('employee_department').select('employee_id, department_id'),
       supabase.functions.invoke('admin-google-identity-status', { body: {} }),
     ]);
-    if (profileResult.error || employeeResult.error) {
-      setMessage(`アカウント情報を読み込めませんでした: ${profileResult.error?.message ?? employeeResult.error?.message}`);
+    if (profileResult.error || employeeResult.error || departmentResult.error || assignmentResult.error) {
+      setMessage(`アカウント情報を読み込めませんでした: ${profileResult.error?.message ?? employeeResult.error?.message ?? departmentResult.error?.message ?? assignmentResult.error?.message}`);
       setIsLoading(false);
       return;
     }
-    if (profileResult.error || employeeResult.error) setMessage('アカウント情報を読み込めませんでした。権限とRLS設定を確認してください。');
+    if (profileResult.error || employeeResult.error || departmentResult.error || assignmentResult.error) setMessage('アカウント情報を読み込めませんでした。権限とRLS設定を確認してください。');
     else {
       setProfiles(profileResult.data as unknown as UserProfile[]);
       setEmployees(employeeResult.data as unknown as Employee[]);
+      setDepartments(departmentResult.data as Department[]);
+      setDepartmentAssignments((assignmentResult.data ?? []).reduce<Record<string, string[]>>((map, row) => {
+        (map[row.employee_id] ??= []).push(row.department_id);
+        return map;
+      }, {}));
       if (identityResult.error || !identityResult.data?.statusByUserId) {
         setGoogleIdentityByUserId(null);
         setMessage(`Google連携状態を取得できませんでした${identityResult.error ? `: ${identityResult.error.message}` : '。管理者へお問い合わせください。'}`);
@@ -396,11 +428,16 @@ function AccountManagementPage({ currentUserId }: { currentUserId: string }) {
 
   useEffect(() => { void loadData(); }, []);
   const filteredProfiles = profiles.filter((profile) => filter === 'all' || profile.account_status === filter);
-  const save = async (draft: Pick<UserProfile, 'employee_id' | 'role' | 'account_status'>) => {
+  const save = async (draft: Pick<UserProfile, 'employee_id' | 'role' | 'account_status'> & { department_ids: string[] }) => {
     if (!supabase || !selected) return;
     if (draft.account_status === 'active' && !draft.employee_id) { setMessage('有効化するには担当者を選択してください。'); return; }
-    const approval = draft.account_status === 'active' ? { approved_at: new Date().toISOString(), approved_by: currentUserId } : { approved_at: null, approved_by: null };
-    const { error } = await supabase.from('user_profiles').update({ ...draft, ...approval }).eq('user_id', selected.user_id);
+    const { error } = await supabase.rpc('save_user_account_settings', {
+      p_user_id: selected.user_id,
+      p_employee_id: draft.employee_id,
+      p_role: draft.role,
+      p_account_status: draft.account_status,
+      p_department_ids: draft.department_ids,
+    });
     if (error) { setMessage(`保存できませんでした: ${error.message}`); return; }
     setSelected(null); setMessage('アカウント情報を更新しました。'); await loadData();
   };
@@ -419,25 +456,25 @@ function AccountManagementPage({ currentUserId }: { currentUserId: string }) {
     {message && <div className="account-message">{message}<button onClick={() => setMessage('')}>×</button></div>}
     <section className="account-summary"><SummaryCard label="承認待ち" value={profiles.filter((profile) => profile.account_status === 'pending').length} tone="orange" /><SummaryCard label="有効なアカウント" value={profiles.filter((profile) => profile.account_status === 'active').length} tone="green" /><SummaryCard label="利用停止中" value={profiles.filter((profile) => profile.account_status === 'suspended').length} tone="gray" /></section>
     <section className="account-panel"><header><div><h3>アカウント一覧</h3><p>未照合アカウントは、担当者を設定して承認してください。</p></div><select value={filter} onChange={(event) => setFilter(event.target.value as AccountStatus | 'all')}><option value="all">すべての状態</option><option value="pending">承認待ち</option><option value="active">有効</option><option value="suspended">利用停止</option></select></header>
-      {isLoading ? <div className="empty-state"><strong>読み込み中です…</strong></div> : <div className="table-wrap"><table className="account-table"><thead><tr><th>メールアドレス</th><th>担当者・部門</th><th>ロール</th><th>状態</th><th>Google連携</th><th>登録日時</th><th /></tr></thead><tbody>{filteredProfiles.map((profile) => { const employee = employees.find((item) => item.employee_id === profile.employee_id); const googleStatus: GoogleIdentityStatus = googleIdentityByUserId === null ? 'unknown' : googleIdentityByUserId[profile.user_id] ? 'linked' : 'not-linked'; return <tr key={profile.user_id}><td><strong>{profile.email}</strong></td><td>{employee ? <><strong>{employee.employee_name}</strong><small>{employee.department?.department_name ?? '部門未設定'}</small></> : <span className="unlinked">未紐づけ</span>}</td><td><span className="role-pill">{roleLabel(profile.role)}</span></td><td><AccountStatusBadge status={profile.account_status} /></td><td><GoogleIdentityBadge status={googleStatus} /></td><td>{new Date(profile.created_at).toLocaleDateString('ja-JP')}</td><td><button className="row-action" onClick={() => setSelected(profile)}>{profile.account_status === 'pending' ? '承認・設定' : '編集'}</button></td></tr>; })}</tbody></table></div>}
+      {isLoading ? <div className="empty-state"><strong>読み込み中です…</strong></div> : <div className="table-wrap"><table className="account-table"><thead><tr><th>メールアドレス</th><th>担当者・部門</th><th>ロール</th><th>状態</th><th>Google連携</th><th>登録日時</th><th /></tr></thead><tbody>{filteredProfiles.map((profile) => { const employee = employees.find((item) => item.employee_id === profile.employee_id); const departmentNames = (departmentAssignments[profile.employee_id ?? ''] ?? []).map((id) => departments.find((department) => department.department_id === id)?.department_name).filter(Boolean); const googleStatus: GoogleIdentityStatus = googleIdentityByUserId === null ? 'unknown' : googleIdentityByUserId[profile.user_id] ? 'linked' : 'not-linked'; return <tr key={profile.user_id}><td><strong>{profile.email}</strong></td><td>{employee ? <><strong>{employee.employee_name}</strong><small>{departmentNames.join('・') || '部門未設定'}</small></> : <span className="unlinked">未紐づけ</span>}</td><td><span className="role-pill">{roleLabel(profile.role)}</span></td><td><AccountStatusBadge status={profile.account_status} /></td><td><GoogleIdentityBadge status={googleStatus} /></td><td>{new Date(profile.created_at).toLocaleDateString('ja-JP')}</td><td><button className="row-action" onClick={() => setSelected(profile)}>{profile.account_status === 'pending' ? '承認・設定' : '編集'}</button></td></tr>; })}</tbody></table></div>}
     </section>
     {showCreateModal && <CreateAccountModal employees={employees} profiles={profiles} onClose={() => setShowCreateModal(false)} onCreate={createAccount} />}
-    {selected && <AccountModal profile={selected} employees={employees} profiles={profiles} onClose={() => setSelected(null)} onSave={save} />}
+    {selected && <AccountModal profile={selected} employees={employees} profiles={profiles} departments={departments} departmentAssignments={departmentAssignments} onClose={() => setSelected(null)} onSave={save} />}
   </>;
 }
 
 function SummaryCard({ label, value, tone }: { label: string; value: number; tone: string }) { return <article className={`summary-card ${tone}`}><p>{label}</p><strong>{value}<small>件</small></strong></article>; }
 function AccountStatusBadge({ status }: { status: AccountStatus }) { const label = status === 'pending' ? '承認待ち' : status === 'active' ? '有効' : '利用停止'; return <span className={`account-status ${status}`}>{label}</span>; }
+function roleLabel(role: AccountRole) { return role === 'admin' ? 'システム管理者' : 'ユーザー'; }
 function GoogleIdentityBadge({ status }: { status: GoogleIdentityStatus }) {
   const label = status === 'linked' ? '連携済' : status === 'not-linked' ? '未連携' : '確認不可';
   return <span className={`google-identity-status ${status}`}>{label}</span>;
 }
-function roleLabel(role: AccountRole) { return role === 'admin' ? 'システム管理者' : role === 'manager' ? '業務管理者' : role === 'staff' ? '担当者' : '参照専用'; }
 
 function CreateAccountModal({ employees, profiles, onClose, onCreate }: { employees: Employee[]; profiles: UserProfile[]; onClose: () => void; onCreate: (draft: { email: string; employee_id: string; role: AccountRole }) => Promise<void> }) {
   const [email, setEmail] = useState('');
   const [employeeId, setEmployeeId] = useState('');
-  const [role, setRole] = useState<AccountRole>('staff');
+  const [role, setRole] = useState<AccountRole>('user');
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const unavailable = new Set(profiles.map((profile) => profile.employee_id).filter((id): id is string => Boolean(id)));
@@ -454,18 +491,19 @@ function CreateAccountModal({ employees, profiles, onClose, onCreate }: { employ
     setIsSaving(false);
   };
 
-  return <div className="modal-backdrop"><form className="modal account-modal" onSubmit={(event) => void submit(event)}><header><div><p className="eyebrow">NEW ACCOUNT</p><h2>アカウントを作成</h2></div><button type="button" className="modal-close" onClick={onClose}>×</button></header><div className="modal-body"><label>会社メールアドレス<input type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@sk-housing.jp" required /></label><label>担当者<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)} required><option value="">担当者を選択</option>{availableEmployees.map((employee) => <option value={employee.employee_id} key={employee.employee_id}>{employee.employee_name}（{employee.department?.department_name ?? '部門未設定'}）</option>)}</select></label><label>ロール<select value={role} onChange={(event) => setRole(event.target.value as AccountRole)}><option value="admin">システム管理者</option><option value="manager">業務管理者</option><option value="staff">担当者</option><option value="viewer">参照専用</option></select></label><p className="modal-hint">登録後すぐに、指定した会社メールアドレスのGoogle Workspaceアカウントでログインできます。</p>{error && <p className="form-error">{error}</p>}</div><footer><button type="button" className="secondary-button" onClick={onClose}>キャンセル</button><button className="primary-button" type="submit" disabled={isSaving}>{isSaving ? '作成中…' : '作成する'}</button></footer></form></div>;
+  return <div className="modal-backdrop"><form className="modal account-modal" onSubmit={(event) => void submit(event)}><header><div><p className="eyebrow">NEW ACCOUNT</p><h2>アカウントを作成</h2></div><button type="button" className="modal-close" onClick={onClose}>×</button></header><div className="modal-body"><label>会社メールアドレス<input type="email" autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@sk-housing.jp" required /></label><label>担当者<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)} required><option value="">担当者を選択</option>{availableEmployees.map((employee) => <option value={employee.employee_id} key={employee.employee_id}>{employee.employee_name}（{employee.department?.department_name ?? '部門未設定'}）</option>)}</select></label><label>権限<select value={role} onChange={(event) => setRole(event.target.value as AccountRole)}><option value="admin">システム管理者</option><option value="user">ユーザー</option></select></label><p className="modal-hint">登録後すぐに、指定した会社メールアドレスのGoogle Workspaceアカウントでログインできます。</p>{error && <p className="form-error">{error}</p>}</div><footer><button type="button" className="secondary-button" onClick={onClose}>キャンセル</button><button className="primary-button" type="submit" disabled={isSaving}>{isSaving ? '作成中…' : '作成する'}</button></footer></form></div>;
 }
 
-function AccountModal({ profile, employees, profiles, onClose, onSave }: { profile: UserProfile; employees: Employee[]; profiles: UserProfile[]; onClose: () => void; onSave: (draft: Pick<UserProfile, 'employee_id' | 'role' | 'account_status'>) => Promise<void> }) {
+function AccountModal({ profile, employees, profiles, departments, departmentAssignments, onClose, onSave }: { profile: UserProfile; employees: Employee[]; profiles: UserProfile[]; departments: Department[]; departmentAssignments: Record<string, string[]>; onClose: () => void; onSave: (draft: Pick<UserProfile, 'employee_id' | 'role' | 'account_status'> & { department_ids: string[] }) => Promise<void> }) {
   const [employeeId, setEmployeeId] = useState(profile.employee_id ?? '');
   const [role, setRole] = useState<AccountRole>(profile.role);
   const [status, setStatus] = useState<AccountStatus>(profile.account_status);
+  const [departmentIds, setDepartmentIds] = useState<string[]>(departmentAssignments[profile.employee_id ?? ''] ?? []);
   const [isSaving, setIsSaving] = useState(false);
   const unavailableEmployeeIds = new Set(profiles.filter((item) => item.user_id !== profile.user_id && item.employee_id).map((item) => item.employee_id));
   const availableEmployees = employees.filter((employee) => employee.employment_status === 'active' && (!unavailableEmployeeIds.has(employee.employee_id) || employee.employee_id === profile.employee_id));
-  const submit = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setIsSaving(true); await onSave({ employee_id: employeeId || null, role, account_status: status }); setIsSaving(false); };
-  return <div className="modal-backdrop"><form className="modal account-modal" onSubmit={(event) => void submit(event)}><header><div><p className="eyebrow">ACCOUNT SETTINGS</p><h2>アカウントを設定</h2></div><button type="button" className="modal-close" onClick={onClose}>×</button></header><div className="modal-body"><div className="read-only-field"><span>メールアドレス</span><strong>{profile.email}</strong></div><label>担当者<select value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}><option value="">未紐づけ</option>{availableEmployees.map((employee) => <option value={employee.employee_id} key={employee.employee_id}>{employee.employee_name}（{employee.department?.department_name ?? '部門未設定'}）</option>)}</select></label><div className="form-grid"><label>ロール<select value={role} onChange={(event) => setRole(event.target.value as AccountRole)}><option value="admin">システム管理者</option><option value="manager">業務管理者</option><option value="staff">担当者</option><option value="viewer">参照専用</option></select></label><label>アカウント状態<select value={status} onChange={(event) => setStatus(event.target.value as AccountStatus)}><option value="pending">承認待ち</option><option value="active">有効</option><option value="suspended">利用停止</option></select></label></div><p className="modal-hint">有効化には、在籍中かつ他のアカウントに未紐づけの担当者を設定してください。</p></div><footer><button type="button" className="secondary-button" onClick={onClose}>キャンセル</button><button className="primary-button" type="submit" disabled={isSaving}>{isSaving ? '保存中…' : '保存する'}</button></footer></form></div>;
+  const submit = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); setIsSaving(true); await onSave({ employee_id: employeeId || null, role, account_status: status, department_ids: employeeId ? departmentIds : [] }); setIsSaving(false); };
+  return <div className="modal-backdrop"><form className="modal account-modal" onSubmit={(event) => void submit(event)}><header><div><p className="eyebrow">ACCOUNT SETTINGS</p><h2>アカウントを設定</h2></div><button type="button" className="modal-close" onClick={onClose}>×</button></header><div className="modal-body"><div className="read-only-field"><span>メールアドレス</span><strong>{profile.email}</strong></div><label>担当者<select value={employeeId} onChange={(event) => { const nextEmployeeId = event.target.value; setEmployeeId(nextEmployeeId); setDepartmentIds(departmentAssignments[nextEmployeeId] ?? []); }}><option value="">未紐づけ</option>{availableEmployees.map((employee) => <option value={employee.employee_id} key={employee.employee_id}>{employee.employee_name}（{employee.department?.department_name ?? '部門未設定'}）</option>)}</select></label><fieldset className="department-checkboxes" disabled={!employeeId}><legend>所属部署（複数選択可）</legend>{departments.map((department) => <label key={department.department_id}><input type="checkbox" checked={departmentIds.includes(department.department_id)} onChange={(event) => setDepartmentIds((current) => event.target.checked ? [...current, department.department_id] : current.filter((id) => id !== department.department_id))} />{department.department_name}</label>)}</fieldset>{!employeeId && <p className="modal-hint">担当者を紐づけると所属部署を設定できます。</p>}<div className="form-grid"><label>権限<select value={role} onChange={(event) => setRole(event.target.value as AccountRole)}><option value="admin">システム管理者</option><option value="user">ユーザー</option></select></label><label>アカウント状態<select value={status} onChange={(event) => setStatus(event.target.value as AccountStatus)}><option value="pending">承認待ち</option><option value="active">有効</option><option value="suspended">利用停止</option></select></label></div><p className="modal-hint">有効化には、在籍中かつ他のアカウントに未紐づけの担当者を設定してください。</p></div><footer><button type="button" className="secondary-button" onClick={onClose}>キャンセル</button><button className="primary-button" type="submit" disabled={isSaving}>{isSaving ? '保存中…' : '設定内容を保存'}</button></footer></form></div>;
 }
 
 export default App;

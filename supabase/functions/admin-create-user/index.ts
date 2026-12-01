@@ -36,7 +36,7 @@ Deno.serve(async (request) => {
   const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
   const employeeId = typeof body?.employee_id === 'string' ? body.employee_id : '';
   const role = body?.role;
-  if (!/^[^\s@]+@sk-housing\.jp$/.test(email) || !employeeId || !['admin', 'manager', 'staff', 'viewer'].includes(String(role))) {
+  if (!/^[^\s@]+@sk-housing\.jp$/.test(email) || !employeeId || !['admin', 'user'].includes(String(role))) {
     return json({ error: '入力内容を確認してください。' }, 400);
   }
 

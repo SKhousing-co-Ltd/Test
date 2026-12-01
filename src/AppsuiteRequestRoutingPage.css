@@ -1,0 +1,40 @@
+.appsuite-routing-page{display:grid;gap:18px;color:#eaf2fb}
+.appsuite-routing-heading{margin-bottom:2px}
+.appsuite-routing-heading .section-kicker{margin:0;color:#79d5cb;font-size:10px;font-weight:800;letter-spacing:.14em}
+.appsuite-routing-heading h1{margin:6px 0 0;color:#f1f7fd;font-size:24px}
+.appsuite-routing-heading>p:last-child{margin:7px 0 0;color:#b2c4d7;font-size:12px}
+.appsuite-routing-card{overflow:hidden;border:1px solid #2b5274;border-radius:9px;background:rgb(10 34 66 / 88%);box-shadow:0 12px 30px rgb(0 10 27 / 15%)}
+.appsuite-routing-card-heading{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:17px 19px;border-bottom:1px solid #2b4b6c}
+.appsuite-routing-card-heading h2{margin:0;color:#f1f7fd;font-size:15px}
+.appsuite-routing-card-heading p{margin:5px 0 0;color:#b2c4d7;font-size:11px}
+.appsuite-routing-card-heading>span{flex:none;color:#9edbd2;font-size:10px;font-weight:700}
+.appsuite-routing-add,.appsuite-routing-assignment-form{display:grid;grid-template-columns:minmax(110px,.7fr) minmax(170px,1.3fr) minmax(150px,1fr) auto;align-items:end;gap:11px;padding:14px 19px;border-bottom:1px solid #2b4b6c}
+.appsuite-routing-page label{display:grid;gap:5px;color:#b2c4d7;font-size:10px;font-weight:700}
+.appsuite-routing-page input:not([type=checkbox]),.appsuite-routing-page select{width:100%;min-width:0;height:35px;padding:0 10px;border:1px solid #3a5b7c;border-radius:5px;background:#0b2443;color:#f1f7fd;font:inherit;font-size:11px}
+.appsuite-routing-page input:focus,.appsuite-routing-page select:focus{outline:2px solid #5eabc0;outline-offset:1px}
+.appsuite-routing-page .primary-button,.appsuite-routing-page .secondary-button{min-height:35px;padding:0 13px;border-radius:5px;font-size:10px;white-space:nowrap}
+.appsuite-routing-table-wrap{overflow:auto}
+.appsuite-routing-table{width:100%;border-collapse:collapse;font-size:11px}
+.appsuite-routing-table th,.appsuite-routing-table td{padding:9px 12px;border-bottom:1px solid rgb(91 125 157 / 23%);text-align:left;white-space:nowrap}
+.appsuite-routing-table th{background:rgb(18 54 90 / 65%);color:#a9c0d4;font-size:9px;font-weight:700}
+.appsuite-routing-table td{color:#e2ebf4}
+.appsuite-routing-table tr:last-child td{border-bottom:0}
+.appsuite-routing-table td strong{color:#9fe0d3}
+.appsuite-routing-table td input:not([type=checkbox]),.appsuite-routing-table td select{height:31px}
+.appsuite-routing-toggle{display:flex!important;align-items:center;gap:6px!important;font-weight:500!important}
+.appsuite-routing-empty{text-align:center!important;color:#9fb2c4!important;padding:22px!important}
+.appsuite-routing-request-table td{white-space:normal;min-width:110px}
+.appsuite-routing-request-table td:first-child{min-width:140px;white-space:nowrap}
+.appsuite-routing-request-table td small{display:block;margin-top:3px;color:#9fb2c4;font-size:9px;line-height:1.4}
+.appsuite-routing-request-table td:nth-child(3){min-width:190px}
+.appsuite-routing-request-table td select{min-width:150px}
+.appsuite-routing-help{margin:0;padding:10px 19px 14px;color:#9fb2c4;font-size:10px;line-height:1.7}
+.appsuite-routing-feedback{margin:0;padding:11px 14px;border:1px solid;border-radius:6px;font-size:11px}
+.appsuite-routing-feedback.is-error{border-color:#b76a70;background:rgb(120 33 40 / 27%);color:#ffb8bb}
+.appsuite-routing-feedback.is-success{border-color:#4c9e7f;background:rgb(24 101 72 / 26%);color:#a5eccb}
+@media(max-width:850px){.appsuite-routing-add,.appsuite-routing-assignment-form{grid-template-columns:repeat(2,minmax(0,1fr))}.appsuite-routing-card-heading{padding:15px}.appsuite-routing-table th,.appsuite-routing-table td{padding:8px 10px}}
+@media(max-width:520px){.appsuite-routing-add,.appsuite-routing-assignment-form{grid-template-columns:1fr}.appsuite-routing-heading h1{font-size:20px}.appsuite-routing-card-heading{align-items:flex-start}.appsuite-routing-card-heading>span{padding-top:3px}}
+.appsuite-routing-gap-card {
+  border-color: #d9a441;
+  background: linear-gradient(180deg, #fffaf0 0%, var(--surface, #fff) 100%);
+}
