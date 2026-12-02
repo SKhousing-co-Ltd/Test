@@ -10,3 +10,5 @@
 .cr-preview-termination-action{display:flex;flex-direction:column;align-items:flex-end;gap:8px;margin-top:16px}.cr-preview-termination-action .cr-preview-note{margin:0;text-align:right}
 .cr-preview-contract-candidate{grid-column:1/-1}
 .cr-preview-termination-fields{grid-template-columns:minmax(0,1fr)}.cr-preview-termination-fields .cr-preview-contract-candidate{grid-column:auto}
+
+.cr-preview-termination-units{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px 18px;border:1px solid #dce4ed;border-radius:8px;padding:12px;margin:0;color:#415872}.cr-preview-termination-units legend{font-size:12px;font-weight:700;padding:0 5px}.cr-preview-termination-units>p{flex-basis:100%;margin:0;color:#63748b;font-size:12px}.cr-preview-termination-units>label{display:flex;align-items:center;gap:7px;font-size:13px}.cr-preview-termination-units input{accent-color:#1769c2}
