@@ -2,15 +2,18 @@ import { Suspense } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { RouteLoadingFallback } from './RouteLoadingFallback';
 import './AdminConsolePage.css';
+import type { AccountRole } from './lib/contract-capabilities';
 
 type AdminConsoleProfile = {
   email: string;
+  role: AccountRole;
   employee?: { employee_name: string } | null;
 };
 
 const adminItems = [
   { to: '/admin/development', icon: '◇', title: '開発中の機能', description: '仕様確認中の業務機能を管理者コンソール内で確認します。', category: '開発・検証' },
   { to: '/appsuite-sync', icon: '⇄', title: 'AppSuite同期', description: 'AppSuiteのアプリ情報を確認し、取得内容を確認してから同期します。', category: '外部サービス連携' },
+  { to: '/admin/appsuite-request-routing', icon: '⇄', title: '対応依頼の分類・担当設定', description: '稟議コードの分類と物件ごとの担当者割当を管理します。', category: '対応依頼' },
   { to: '/accounts', icon: '♙', title: 'アカウント管理', description: '利用者、担当者、権限、利用状態を管理します。', category: 'ユーザー・権限' },
   { to: '/admin/user-feedback', icon: '✉', title: '利用者の意見', description: '利用者から寄せられた意見と添付画像を確認します。', category: '利用者サポート' },
   { to: '/admin/assets', icon: '⌂', title: '物件登録', description: '物件の基本情報を登録・更新します。', category: '物件マスタ' },
@@ -33,6 +36,8 @@ export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConso
   const navigate = useNavigate();
   const pageTitle = location.pathname === '/admin-console' ? 'コンソール概要' : routeTitles.get(location.pathname) ?? '管理者コンソール';
   const userName = profile.employee?.employee_name ?? profile.email;
+  const visibleItems = profile.role === 'admin' ? adminItems : adminItems.filter((item) => item.to === '/admin/appsuite-request-routing');
+  const roleName = profile.role === 'admin' ? '管理者' : 'マネージャー';
 
   const logout = async () => {
     await onSignOut();
@@ -48,7 +53,7 @@ export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConso
         <p className="admin-console-nav-label">ADMINISTRATION</p>
         <nav className="admin-console-nav" aria-label="管理者メニュー">
           <NavLink to="/admin-console" end className={({ isActive }) => `admin-console-nav-item${isActive ? ' active' : ''}`}><span>▦</span>コンソール概要</NavLink>
-          {adminItems.map((item) => (
+          {visibleItems.map((item) => (
             <NavLink key={item.to} to={item.to} className={({ isActive }) => `admin-console-nav-item${isActive ? ' active' : ''}`}>
               <span>{item.icon}</span>{item.title}
             </NavLink>
@@ -56,7 +61,7 @@ export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConso
         </nav>
         <div className="admin-console-sidebar-footer">
           <NavLink to="/dashboard" className="admin-console-portal-link">← 業務画面へ戻る</NavLink>
-          <div className="admin-console-user"><span className="admin-console-avatar">{userName.slice(0, 1)}</span><span><strong>{userName}</strong><small>管理者</small></span></div>
+          <div className="admin-console-user"><span className="admin-console-avatar">{userName.slice(0, 1)}</span><span><strong>{userName}</strong><small>{roleName}</small></span></div>
           <button type="button" className="admin-console-logout" onClick={() => void logout()}>ログアウト</button>
         </div>
       </aside>
@@ -64,7 +69,7 @@ export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConso
       <div className="admin-console-workspace">
         <header className="admin-console-topbar">
           <p>管理者コンソール <span>/</span> <strong>{pageTitle}</strong></p>
-          <span className="admin-console-role">● 管理者権限</span>
+          <span className="admin-console-role">● {roleName}権限</span>
         </header>
         <main className="admin-console-content"><Suspense fallback={<RouteLoadingFallback />}><Outlet /></Suspense></main>
       </div>
@@ -72,7 +77,8 @@ export function AdminConsoleLayout({ profile, onSignOut }: { profile: AdminConso
   );
 }
 
-export function AdminConsoleHomePage() {
+export function AdminConsoleHomePage({ role = 'admin' }: { role?: AccountRole }) {
+  const visibleItems = role === 'admin' ? adminItems : adminItems.filter((item) => item.to === '/admin/appsuite-request-routing');
   return (
     <section className="admin-console-home">
       <header className="admin-console-page-heading">
@@ -83,12 +89,12 @@ export function AdminConsoleHomePage() {
 
       <section className="admin-console-welcome">
         <div><p className="admin-console-kicker">ADMIN WORKSPACE</p><h2>管理業務の入口</h2><p>管理項目を選択して、各設定・管理画面へ進んでください。</p></div>
-        <div className="admin-console-summary"><strong>{adminItems.length} 項目</strong><span>管理者専用メニュー</span></div>
+        <div className="admin-console-summary"><strong>{visibleItems.length} 項目</strong><span>{role === 'admin' ? '管理者専用メニュー' : '利用可能な管理機能'}</span></div>
       </section>
 
       <div className="admin-console-section-heading"><div><h2>設定・管理</h2><p>管理者権限で利用できる項目です。</p></div><span>ADMIN TOOLS</span></div>
       <div className="admin-console-cards">
-        {adminItems.map((item) => (
+        {visibleItems.map((item) => (
           <NavLink key={item.to} to={item.to} className="admin-console-card">
             <span className="admin-console-card-top"><span className="admin-console-card-icon">{item.icon}</span><span className="admin-console-card-arrow">↗</span></span>
             <strong>{item.title}</strong>
@@ -97,7 +103,7 @@ export function AdminConsoleHomePage() {
           </NavLink>
         ))}
       </div>
-      <p className="admin-console-info"><span>ⓘ</span> マネージャーも利用する業務機能は、従来の業務画面に残しています。</p>
+      {role === 'admin' && <p className="admin-console-info"><span>ⓘ</span> マネージャーも利用する業務機能は、従来の業務画面に残しています。</p>}
     </section>
   );
 }

@@ -7,12 +7,13 @@ export const corsHeaders = {
 
 export type AppsuiteRecord = {
   app_id: string; data_id: string; revision: string | null; workflow_type: string; approval_status: string | null;
+  president_approval_status: string | null; president_approval_fetched_at: string | null;
   property_name: string | null; tenant_name: string | null; source_created_at: string | null; source_updated_at: string | null;
   ringi_number: string | null;
   raw_payload: Record<string, unknown>;
 };
 
-type StoredAppsuiteRecord = { data_id: string; revision: string | null; raw_payload: unknown; is_present: boolean; ringi_number: string | null };
+type StoredAppsuiteRecord = { data_id: string; revision: string | null; raw_payload: unknown; is_present: boolean; ringi_number: string | null; president_approval_status?: string | null; president_approval_fetched_at?: string | null };
 
 export function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -47,7 +48,7 @@ export async function fetchStoredAppsuiteRecords(admin: ReturnType<typeof adminC
   const records: StoredAppsuiteRecord[] = [];
   for (let offset = 0; ; offset += 1000) {
     const { data, error } = await admin.from('appsuite_record')
-      .select('data_id, revision, raw_payload, is_present, ringi_number')
+      .select('data_id, revision, raw_payload, is_present, ringi_number, president_approval_status, president_approval_fetched_at')
       .eq('app_id', appId).order('data_id').range(offset, offset + 999);
     if (error) throw error;
     records.push(...(data ?? []));
@@ -117,15 +118,20 @@ export async function fetchRecords(appId: string): Promise<AppsuiteRecord[]> {
       const requirement = value(payload, '申請の要件');
       const dataId = value(payload, 'データID');
       if (!dataId) continue;
-      results.push({ app_id: appId, data_id: dataId, revision: value(payload, 'revision'), workflow_type: workflowType(requirement, appId), approval_status: value(payload, '決裁状況'), property_name: value(payload, '物件名') ?? value(payload, '建物名称'), tenant_name: value(payload, 'テナント名') ?? value(payload, '契約者名') ?? value(payload, '会社名'), source_created_at: value(payload, '登録日時'), source_updated_at: value(payload, '更新日時'), ringi_number: value(payload, '稟議番号'), raw_payload: payload });
+      results.push({ app_id: appId, data_id: dataId, revision: value(payload, 'revision'), workflow_type: workflowType(requirement, appId), approval_status: value(payload, '決裁状況'), president_approval_status: value(payload, '社長決裁'), president_approval_fetched_at: null, property_name: value(payload, '物件名') ?? value(payload, '建物名称'), tenant_name: value(payload, 'テナント名') ?? value(payload, '契約者名') ?? value(payload, '会社名'), source_created_at: value(payload, '登録日時'), source_updated_at: value(payload, '更新日時'), ringi_number: value(payload, '稟議番号'), raw_payload: payload });
     }
   }
   return results;
 }
 
-async function fetchRingiNumber(appId: string, dataId: string) {
+async function fetchApprovalDetails(appId: string, dataId: string) {
   const body = await postAppsuite({ action: 'get_data', app_id: appId, data_id: dataId });
-  return value((body.record ?? {}) as Record<string, unknown>, '稟議番号');
+  const record = (body.record ?? {}) as Record<string, unknown>;
+  return {
+    record,
+    ringi_number: value(record, '稟議番号'),
+    president_approval_status: value(record, '社長決裁'),
+  };
 }
 
 // list_data does not contain the generated approval number. Fetch the detail
@@ -138,8 +144,29 @@ export async function enrichRingiNumbers(records: AppsuiteRecord[], existing: Ma
       const index = nextIndex++;
       const record = records[index];
       const stored = existing.get(record.data_id);
-      const shouldFetchDetail = !record.ringi_number && (!stored || !stored.ringi_number || changed(record, stored));
-      enriched[index] = { ...record, ringi_number: record.ringi_number ?? (shouldFetchDetail ? await fetchRingiNumber(record.app_id, record.data_id) : stored?.ringi_number ?? null) };
+      const storedPayload = stored?.raw_payload && typeof stored.raw_payload === 'object' && !Array.isArray(stored.raw_payload)
+        ? stored.raw_payload as Record<string, unknown>
+        : {};
+      const changedRecord = changed(record, stored);
+      const needsPresidentApproval = record.president_approval_status === null && !stored?.president_approval_status && !storedPayload['社長決裁'];
+      const needsRingiNumber = !record.ringi_number && !stored?.ringi_number;
+      const shouldFetchDetail = changedRecord && (needsPresidentApproval || needsRingiNumber) || (!stored?.president_approval_fetched_at && needsPresidentApproval);
+      const detail = shouldFetchDetail ? await fetchApprovalDetails(record.app_id, record.data_id) : null;
+      const rawPayload = { ...record.raw_payload };
+      // Some AppSuite forms omit the president decision field from list_data.
+      // Preserve the prior synced value for unchanged rows and fill it from get_data
+      // for new/updated rows so request creation never relies on approval_status.
+      if (rawPayload['社長決裁'] === undefined && storedPayload['社長決裁'] !== undefined) rawPayload['社長決裁'] = storedPayload['社長決裁'];
+      if (detail?.record['社長決裁'] !== undefined) rawPayload['社長決裁'] = detail.record['社長決裁'];
+      enriched[index] = {
+        ...record,
+        raw_payload: rawPayload,
+        ringi_number: record.ringi_number ?? detail?.ringi_number ?? stored?.ringi_number ?? null,
+        president_approval_status: record.president_approval_status ?? detail?.president_approval_status ?? stored?.president_approval_status ?? (storedPayload['社長決裁'] ? value(storedPayload, '社長決裁') : null),
+        president_approval_fetched_at: record.president_approval_status !== null || record.raw_payload['社長決裁'] !== undefined || detail
+          ? stored?.president_approval_fetched_at ?? new Date().toISOString()
+          : stored?.president_approval_fetched_at ?? null,
+      };
     }
   };
   await Promise.all(Array.from({ length: Math.min(5, records.length) }, worker));

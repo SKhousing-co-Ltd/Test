@@ -26,6 +26,7 @@ const AppsuiteSyncPage = lazy(() => import('./AppsuiteSyncPage').then((module) =
 const ApprovalInventoryPage = lazy(() => import('./ApprovalInventoryPage').then((module) => ({ default: module.ApprovalInventoryPage })));
 const ContractWorkflowPage = lazy(() => import('./ContractWorkflowPage').then((module) => ({ default: module.ContractWorkflowPage })));
 const ChangeRequestWorkbenchPage = lazy(() => import('./ChangeRequestWorkbenchPage').then((module) => ({ default: module.ChangeRequestWorkbenchPage })));
+const ChangeRequestWorkbenchPreviewPage = lazy(() => import('./ChangeRequestWorkbenchPreviewPage').then((module) => ({ default: module.ChangeRequestWorkbenchPreviewPage })));
 const ProcurementPage = lazy(() => import('./ProcurementPage').then((module) => ({ default: module.ProcurementPage })));
 const OperationsDashboard = lazy(() => import('./OperationsDashboard').then((module) => ({ default: module.OperationsDashboard })));
 const TenantBillingPage = lazy(() => import('./TenantBillingPage').then((module) => ({ default: module.TenantBillingPage })));
@@ -43,6 +44,7 @@ const PropertyProfitabilityPage = lazy(() => import('./PropertyProfitabilityPage
 const PropertyAcquisitionPlanPage = lazy(() => import('./PropertyAcquisitionPlanPage').then((module) => ({ default: module.PropertyAcquisitionPlanPage })));
 const RentRollReconciliationPage = lazy(() => import('./RentRollReconciliationPage').then((module) => ({ default: module.RentRollReconciliationPage })));
 const UserFeedbackAdminPage = lazy(() => import('./UserFeedbackAdminPage').then((module) => ({ default: module.UserFeedbackAdminPage })));
+const AppsuiteRequestRoutingPage = lazy(() => import('./AppsuiteRequestRoutingPage').then((module) => ({ default: module.AppsuiteRequestRoutingPage })));
 
 type ContractStatus = '起案' | '審査' | '契約書作成' | '締結' | '完了';
 type ContractType = '新規' | '更新';
@@ -112,7 +114,7 @@ function App() {
     if (blockUi) setIsLoading(true);
     const { data, error } = await supabase
       .from('user_profiles')
-      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at, employee:employee_master(employee_name, department:department_master(department_name))')
+      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at, employee:employee_master(employee_name, department:department_master!employee_master_department_id_fkey(department_name))')
       .eq('user_id', nextSession.user.id)
       .maybeSingle();
     if (requestId !== profileRequestIdRef.current || currentUserIdRef.current !== requestedUserId) return;
@@ -174,6 +176,7 @@ function App() {
             <Route path="/billing-codes" element={<TenantBillingPage canEdit={profile?.role !== 'viewer'} canManageSettings={profile?.role === 'admin'} />} />
             <Route path="/parking" element={<ParkingPage canManage={profile?.role === 'admin' || profile?.role === 'manager'} />} />
             <Route path="/change-requests" element={<ChangeRequestWorkbenchPage role={profile?.role ?? 'viewer'} />} />
+            <Route path="/change-requests-preview" element={<ChangeRequestWorkbenchPreviewPage role={profile?.role ?? 'viewer'} />} />
             <Route path="/appsuite-sync" element={<AppsuiteSyncPage isAdmin={profile?.role === 'admin'} />} />
             <Route path="/approval-inventory" element={<ApprovalInventoryPage />} />
             <Route path="/leasing-map" element={<LeasingMapPage />} />
@@ -184,7 +187,8 @@ function App() {
             <Route path="/admin/contract-billing-bulk" element={<ContractBillingBulkPage canEdit={canEditContractBillingTerms} />} />
           </Route>
           <Route element={<AdminConsoleOnly role={profile?.role ?? 'viewer'}><AdminConsoleLayout profile={profile!} onSignOut={signOut} /></AdminConsoleOnly>}>
-            <Route path="/admin-console" element={<AdminConsoleHomePage />} />
+            <Route path="/admin-console" element={<AdminConsoleHomePage role={profile?.role ?? 'viewer'} />} />
+            <Route path="/admin/appsuite-request-routing" element={<AppsuiteRequestRoutingPage />} />
             <Route path="/admin/development" element={<AdminDevelopmentHomePage />} />
             <Route path="/admin/development/deposits" element={<DepositManagementPage />} />
             <Route path="/admin/development/brokerage-fees" element={<AdminDevelopmentFeaturePage feature="brokerage-fees" />} />
@@ -226,7 +230,12 @@ function LoginRoute({ session, profile }: { session: Session | null; profile: Us
 }
 
 function AdminConsoleOnly({ role, children }: { role: AccountRole; children: ReactNode }) {
-  return role === 'admin' ? <>{children}</> : <Navigate to="/login" state={{ adminAccessDenied: true }} replace />;
+  const location = useLocation();
+  if (role === 'admin') return <>{children}</>;
+  if (role === 'manager' && ['/admin-console', '/admin/appsuite-request-routing'].includes(location.pathname)) {
+    return location.pathname === '/admin-console' ? <Navigate to="/admin/appsuite-request-routing" replace /> : <>{children}</>;
+  }
+  return <Navigate to="/dashboard" replace />;
 }
 
 function AdminOnly({ role, children }: { role: AccountRole; children: ReactNode }) {
@@ -292,21 +301,40 @@ function PortalLayout({ profile, onSignOut }: { profile: UserProfile; onSignOut:
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem('sidebar-pinned') !== 'false');
-  const pageTitle = location.pathname === '/case-progress-migration' ? '案件移行検証' : location.pathname === '/property-profitability' ? '物件別収益分析' : location.pathname === '/approval-inventory' ? '稟議の棚卸し' : location.pathname === '/appsuite-sync' ? 'AppSuite同期' : location.pathname === '/change-requests' ? '対応依頼' : location.pathname === '/admin/parking-fee-cleanup' ? '駐車料金一括整備' : location.pathname === '/admin/contract-billing-bulk' ? '請求条件一括設定' : location.pathname === '/admin/schema-explorer' ? 'スキーマ探索' : location.pathname === '/admin/case-progress-migration' ? '案件移行検証' : location.pathname === '/settings/assets' ? 'アセット設定' : location.pathname === '/settings/tenant-billing' ? 'テナント請求設定' : location.pathname === '/contracts' ? '契約業務フロー' : location.pathname.startsWith('/contract-documents') || location.pathname.endsWith('/document') ? '契約書作成' : location.pathname === '/accounts' ? 'アカウント管理' : location.pathname === '/billing-codes' ? 'テナント請求' : location.pathname === '/contract-information' ? '契約情報' : location.pathname === '/procurement' ? '発注・請求・支払管理' : location.pathname === '/financial' ? '収支管理' : location.pathname === '/rent-roll' ? 'レントロール' : location.pathname === '/parking' ? '駐車場・駐輪場台帳' : location.pathname === '/leasing-map' ? 'リーシング図面' : 'ダッシュボード';
+  const [supportRoutingAlertCount, setSupportRoutingAlertCount] = useState(0);
+  useEffect(() => {
+    if (profile.role !== 'admin' && profile.role !== 'manager' || !supabase) { setSupportRoutingAlertCount(0); return; }
+    const client = supabase;
+    let active = true;
+    const loadAlert = async () => {
+      const { count, error } = await client.from('change_request')
+        .select('change_request_id, source_record:appsuite_record!source_appsuite_record_id!inner(appsuite_record_id)', { count: 'exact', head: true })
+        .eq('source_type', 'desknets').not('appsuite_code', 'is', null)
+        .eq('source_record.president_approval_status', '社長決裁済')
+        .not('source_record.ringi_number', 'is', null).neq('source_record.ringi_number', '')
+        .in('status', ['open', 'in_review', 'on_hold'])
+        .or('assigned_to.is.null,classification_category.eq.unclassified');
+      if (active && !error) setSupportRoutingAlertCount(count ?? 0);
+    };
+    void loadAlert();
+    const timer = window.setInterval(() => void loadAlert(), 60_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [profile.role]);
+  const pageTitle = location.pathname === '/case-progress-migration' ? '案件移行検証' : location.pathname === '/property-profitability' ? '物件別収益分析' : location.pathname === '/approval-inventory' ? '稟議の棚卸し' : location.pathname === '/appsuite-sync' ? 'AppSuite同期' : location.pathname === '/change-requests-preview' ? '対応依頼（新画面確認）' : location.pathname === '/change-requests' ? '対応依頼' : location.pathname === '/admin/parking-fee-cleanup' ? '駐車料金一括整備' : location.pathname === '/admin/contract-billing-bulk' ? '請求条件一括設定' : location.pathname === '/admin/schema-explorer' ? 'スキーマ探索' : location.pathname === '/admin/case-progress-migration' ? '案件移行検証' : location.pathname === '/settings/assets' ? 'アセット設定' : location.pathname === '/settings/tenant-billing' ? 'テナント請求設定' : location.pathname === '/contracts' ? '契約業務フロー' : location.pathname.startsWith('/contract-documents') || location.pathname.endsWith('/document') ? '契約書作成' : location.pathname === '/accounts' ? 'アカウント管理' : location.pathname === '/billing-codes' ? 'テナント請求' : location.pathname === '/contract-information' ? '契約情報' : location.pathname === '/procurement' ? '発注・請求・支払管理' : location.pathname === '/financial' ? '収支管理' : location.pathname === '/rent-roll' ? 'レントロール' : location.pathname === '/parking' ? '駐車場・駐輪場台帳' : location.pathname === '/leasing-map' ? 'リーシング図面' : 'ダッシュボード';
   const logout = async () => { await onSignOut(); navigate('/login', { replace: true }); };
   const userName = profile.employee?.employee_name ?? profile.email;
   const canEditContractBillingTerms = profile.role === 'admin' || profile.employee?.department?.department_name === '総務経理部';
   const updateSidebarPinned = (next: boolean) => { setSidebarPinned(next); localStorage.setItem('sidebar-pinned', String(next)); };
   return <div className={`portal-shell ${sidebarPinned ? 'sidebar-pinned' : 'sidebar-unpinned'}`}>
     <aside className="sidebar"><button type="button" className={`sidebar-pin ${sidebarPinned ? 'is-pinned' : 'is-unpinned'}`} aria-pressed={sidebarPinned} aria-label={sidebarPinned ? 'サイドバーのピン留めを解除' : 'サイドバーをピン留め'} title={sidebarPinned ? 'ピン留め中（クリックで解除）' : 'ピン留めする'} onClick={() => updateSidebarPinned(!sidebarPinned)}><span aria-hidden="true">📌</span></button><div className="brand"><span className="brand-mark">要</span><span>KANAME</span></div><p className="workspace-label">WORKSPACE</p>
-      <nav><NavLink to="/dashboard" className="nav-item"><span>▦</span>ダッシュボード</NavLink><NavLink to="/property-profitability" className="nav-item"><span>¥</span>物件別収益分析</NavLink><NavLink to="/change-requests" className="nav-item"><span>✓</span>対応依頼</NavLink><NavLink to="/approval-inventory" className="nav-item"><span>☑</span>稟議の棚卸し</NavLink><NavLink to="/billing-codes" className="nav-item"><span>＃</span>テナント請求</NavLink><NavLink to="/rent-roll" end className="nav-item"><span>▤</span>レントロール</NavLink><NavLink to="/contracts" className="nav-item"><span>◇</span>契約業務フロー</NavLink><NavLink to="/contract-documents" className={({ isActive }) => isActive || location.pathname.endsWith('/document') ? 'nav-item active' : 'nav-item'}><span>▤</span>契約書作成</NavLink><NavLink to="/leasing-map" className="nav-item"><span>▱</span>リーシング図面</NavLink></nav>
+      <nav><NavLink to="/dashboard" className="nav-item"><span>▦</span>ダッシュボード</NavLink><NavLink to="/property-profitability" className="nav-item"><span>¥</span>物件別収益分析</NavLink><NavLink to="/change-requests" className="nav-item"><span>✓</span>対応依頼</NavLink><NavLink to="/change-requests-preview" className="nav-item"><span>✓</span>対応依頼（新画面確認）</NavLink><NavLink to="/approval-inventory" className="nav-item"><span>☑</span>稟議の棚卸し</NavLink><NavLink to="/billing-codes" className="nav-item"><span>＃</span>テナント請求</NavLink><NavLink to="/rent-roll" end className="nav-item"><span>▤</span>レントロール</NavLink><NavLink to="/contracts" className="nav-item"><span>◇</span>契約業務フロー</NavLink><NavLink to="/contract-documents" className={({ isActive }) => isActive || location.pathname.endsWith('/document') ? 'nav-item active' : 'nav-item'}><span>▤</span>契約書作成</NavLink><NavLink to="/leasing-map" className="nav-item"><span>▱</span>リーシング図面</NavLink></nav>
       <p className="workspace-label">請求支払業務</p><nav><NavLink to="/procurement" className="nav-item"><span>◫</span>発注・請求・支払</NavLink><NavLink to="/financial" className="nav-item"><span>¥</span>収支管理</NavLink></nav>
       <p className="workspace-label">契約管理</p><nav>{(profile.role === 'admin' || profile.role === 'manager') && <NavLink to="/admin/contracts" className="nav-item"><span>◇</span>契約台帳管理</NavLink>}<NavLink to="/contract-information" className="nav-item"><span>◈</span>契約情報</NavLink><NavLink to="/parking" className="nav-item"><span>Ⓟ</span>駐車場・駐輪場台帳</NavLink></nav>
 
-      {(profile.role === 'admin' || canEditContractBillingTerms) && <><p className="workspace-label">管理者メニュー</p><nav>{profile.role === 'admin' && <><NavLink to="/admin-console" className="nav-item admin-console-entry"><span>⚙</span>管理者コンソール</NavLink><NavLink to="/case-progress-migration" className="nav-item"><span>⇄</span>案件移行検証</NavLink><NavLink to="/appsuite-sync" className="nav-item"><span>⇄</span>AppSuite同期</NavLink></>}{canEditContractBillingTerms && <NavLink to="/admin/contract-billing-bulk" className="nav-item"><span>¥</span>請求条件一括設定</NavLink>}</nav></>}
+      {(profile.role === 'admin' || profile.role === 'manager' || canEditContractBillingTerms) && <><p className="workspace-label">管理者メニュー</p><nav>{profile.role === 'admin' && <><NavLink to="/admin-console" className="nav-item admin-console-entry"><span>⚙</span>管理者コンソール</NavLink><NavLink to="/case-progress-migration" className="nav-item"><span>⇄</span>案件移行検証</NavLink><NavLink to="/appsuite-sync" className="nav-item"><span>⇄</span>AppSuite同期</NavLink></>}{(profile.role === 'admin' || profile.role === 'manager') && <NavLink to="/admin/appsuite-request-routing" className="nav-item"><span>⇄</span>対応依頼の分類・担当設定</NavLink>}{canEditContractBillingTerms && <NavLink to="/admin/contract-billing-bulk" className="nav-item"><span>¥</span>請求条件一括設定</NavLink>}</nav></>}
       <div className="sidebar-footer"><div className="help-card"><span>?</span><div><strong>お困りですか？</strong><small>ヘルプセンターを見る</small></div></div></div>
     </aside>
-    <main className="portal-main"><header className="topbar"><div><p className="breadcrumb">ホーム / {pageTitle}</p><h1>{pageTitle}</h1></div><div className="user-menu"><div className="avatar">{userName.slice(0, 1)}</div><div className="user-name"><strong>{userName}</strong><small>{roleLabel(profile.role)}</small></div><button className="logout-button" onClick={() => void logout()}>ログアウト</button></div></header><div className="page-content"><Suspense fallback={<RouteLoadingFallback />}><Outlet /></Suspense></div></main><UserFeedbackWidget />
+    <main className="portal-main"><header className="topbar"><div><p className="breadcrumb">ホーム / {pageTitle}</p><h1>{pageTitle}</h1></div><div className="user-menu">{supportRoutingAlertCount > 0 && <NavLink to="/change-requests" className="support-request-alert" role="status">対応依頼の確認 {supportRoutingAlertCount}件</NavLink>}<div className="avatar">{userName.slice(0, 1)}</div><div className="user-name"><strong>{userName}</strong><small>{roleLabel(profile.role)}</small></div><button className="logout-button" onClick={() => void logout()}>ログアウト</button></div></header><div className="page-content"><Suspense fallback={<RouteLoadingFallback />}><Outlet /></Suspense></div></main><UserFeedbackWidget />
   </div>;
 }
 
@@ -359,7 +387,7 @@ function AccountManagementPage({ currentUserId }: { currentUserId: string }) {
     setIsLoading(true);
     const [profileResult, employeeResult] = await Promise.all([
       supabase.from('user_profiles').select('user_id, employee_id, email, role, account_status, approved_at, created_at, employee:employee_master(employee_name)').order('created_at', { ascending: false }),
-      supabase.from('employee_master').select('employee_id, employee_name, email, employment_status, department:department_master(department_name)').order('employee_name'),
+      supabase.from('employee_master').select('employee_id, employee_name, email, employment_status, department:department_master!employee_master_department_id_fkey(department_name)').order('employee_name'),
     ]);
     if (profileResult.error || employeeResult.error) {
       setMessage(`アカウント情報を読み込めませんでした: ${profileResult.error?.message ?? employeeResult.error?.message}`);

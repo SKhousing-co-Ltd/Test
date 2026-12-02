@@ -450,6 +450,20 @@ a {
   align-items: center;
   gap: 11px;
 }
+.support-request-alert {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid #f0c36f;
+  border-radius: 16px;
+  background: #fff8e8;
+  color: #805a12;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.support-request-alert:hover { background: #ffefc9; }
 .notification {
   position: relative;
   border: 0;
