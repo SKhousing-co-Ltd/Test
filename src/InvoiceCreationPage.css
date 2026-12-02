@@ -8,6 +8,17 @@
 .invoice-csv-table td.invoice-drag-cell { width: 36px !important; padding: 0; border-top-color: #cfdbe8; background: #f8fbfe; text-align: center; vertical-align: middle; }
 .invoice-drag-handle { display: inline-block; padding: 8px 5px; color: #91a2b5; font-weight: 800; letter-spacing: -2px; cursor: grab; user-select: none; }
 .invoice-drag-handle:active { cursor: grabbing; }
+.invoice-line-cell { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.invoice-line-cell > input { flex: 1 1 auto; min-width: 0; }
+.invoice-line-drag-handle { flex: 0 0 auto; padding: 4px 3px; color: #7595b7; font-weight: 800; letter-spacing: -2px; cursor: grab; user-select: none; }
+.invoice-line-drag-handle:active { cursor: grabbing; }
+.invoice-line-drag-handle[draggable="false"] { opacity: .35; cursor: default; }
+.invoice-line-note-button { display: block; width: 100%; min-height: 29px; overflow: hidden; padding: 4px 6px; border: 1px solid transparent; border-radius: 4px; color: #425d78; background: transparent; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.invoice-line-note-button:hover, .invoice-line-note-button:focus-visible { border-color: #7eb2e6; background: #fff; outline: 0; }
+.invoice-line-note-button:disabled { cursor: default; }
+.invoice-csv-table tr.invoice-line-dragging td { opacity: .55; }
+.invoice-csv-table tr.invoice-line-drop-before td { box-shadow: inset 0 3px 0 #2f6fb0; }
+.invoice-csv-table tr.invoice-line-drop-after td { box-shadow: inset 0 -3px 0 #2f6fb0; }
 .invoice-csv-table tr.invoice-card-dragging td { opacity: .45; }
 .invoice-csv-table tr.invoice-card-drop-before td { box-shadow: inset 0 3px 0 #2f6fb0; }
 .invoice-csv-table tr.invoice-card-drop-after td { box-shadow: inset 0 -3px 0 #2f6fb0; }
@@ -104,6 +115,18 @@
 .invoice-row-modal footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 28px; }
 .invoice-row-modal-fields .invoice-row-repeat { display: flex; align-items: center; gap: 9px; font-size: 13px; }
 .invoice-row-modal-fields .invoice-row-repeat input { width: 16px; height: 16px; accent-color: #267d63; }
+.invoice-row-modal-fields textarea { width: 100%; min-height: 120px; padding: 9px 10px; border: 1px solid #b9ccc6; border-radius: 5px; color: #263b45; background: #fff; font: inherit; font-size: 14px; box-sizing: border-box; resize: vertical; }
+.invoice-row-modal-fields textarea:focus { outline: 2px solid #a6d5f8; border-color: #298ac4; }
+.invoice-amount-visibility { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 8px 20px; border-bottom: 1px solid #e7edf4; color: #496c8c; font-size: 12px; }
+.invoice-amount-visibility > span:first-child { font-weight: 700; }
+.invoice-amount-visibility label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.invoice-amount-visibility input { accent-color: #397fc2; }
+.invoice-note-display { display: block; min-height: 20px; white-space: pre-wrap; }
+.invoice-note-targets { min-width: 0; max-height: 240px; overflow: auto; border: 1px solid #d3e0dc; border-radius: 5px; padding: 10px; }
+.invoice-note-targets legend { padding: 0 5px; color: #526a65; font-size: 12px; font-weight: 700; }
+.invoice-row-modal-fields .invoice-note-targets label { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+.invoice-row-modal-fields .invoice-note-targets input { width: 16px; height: 16px; flex: 0 0 auto; accent-color: #397fc2; }
+.invoice-note-targets span { overflow-wrap: anywhere; }
 .invoice-manual-line-cell { display: flex; align-items: center; gap: 3px; }
 .invoice-manual-line-cell input { min-width: 0; }
 .invoice-manual-line-cell button { flex: 0 0 auto; padding: 3px; border: 0; color: #b34b4b; background: transparent; font: inherit; font-size: 10px; cursor: pointer; }

@@ -152,6 +152,18 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
   const patternRows = (patternResult.data ?? []) as Array<BillingPeriodPattern & { billing_period_pattern_id: string }>;
   const offsets = patternRows.flatMap((row) => [row.start_month_offset, row.end_month_offset]);
   const range = occupancyRange(year, month, -Math.min(0, ...offsets), Math.max(0, ...offsets));
+  // RPCの既定上限（1,000行）で入居履歴が途中で切れると、基本料を誤って日割りする。
+  const loadAllOccupancy = async () => {
+    const rows: OccupancyRow[] = [];
+    const pageSize = 1000;
+    for (let offset = 0; ; offset += pageSize) {
+      const page = await client.rpc('meter_unit_occupancy', { p_property_id: assetId, p_from: range.start, p_to: range.end })
+        .order('occupancy_date').order('unit_id').range(offset, offset + pageSize - 1);
+      if (page.error) return { data: null, error: page.error };
+      rows.push(...(page.data ?? []) as OccupancyRow[]);
+      if ((page.data ?? []).length < pageSize) return { data: rows, error: null };
+    }
+  };
 
   // 旧検針設定は参照先が多いため、ブラウザーの同時接続上限で通信が切れないよう
   // 小さなグループに分けて読み込みます。
@@ -173,7 +185,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
     client.from('meter_reading_break').select('asset_meter_id, break_date, reading, usage_amount').eq('asset_id', assetId).eq('billing_month', billingMonth).order('break_date'),
   ]));
   const [occupancyResult, unitResult, billingUnitResult, lineItemResult, contractPriceResult, priceSettingResult] = await retryFailedFetch('契約・区画設定', () => Promise.all([
-    client.rpc('meter_unit_occupancy', { p_property_id: assetId, p_from: range.start, p_to: range.end }),
+    loadAllOccupancy(),
     client.from('unit_master').select('unit_id, unit_code, unit_name, floor_label, unit_type').eq('property_id', assetId).eq('is_active', true).order('floor_label').order('unit_code'),
     client.from('lease_contract_billing_unit').select('lease_contract_billing_unit_id, billing_unit_name, contract:lease_contract!inner(tenant_id), members:lease_contract_billing_unit_member(contractUnit:lease_contract_unit!inner(unit_id, unit:unit_master!inner(property_id)))').eq('members.contractUnit.unit.property_id', assetId).order('sort_order'),
     // 公共料金の単価・基本料は契約区画で持ちます。明細項目の既定単価は、契約区画に単価が無いときに使います。
