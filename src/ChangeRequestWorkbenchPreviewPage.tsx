@@ -1,0 +1,405 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { AccountRole } from './lib/contract-capabilities';
+import { supabase } from './lib/supabase';
+import './change-request-workbench-preview.css';
+
+type Category = 'new_contract' | 'change' | 'termination' | 'other';
+type RequestRow = {
+  change_request_id: string; request_type: string; status: string; source_type: string;
+  title: string; summary: string | null; source_payload: Record<string, unknown>;
+  proposed_payload: Record<string, unknown>; row_version: number; updated_at: string; lease_contract_id: string | null;
+  source_appsuite_record_id: string | null;
+  assigned_to: string | null; appsuite_code: string | null; classification_category: string | null;
+  source_record: { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; president_approval_status: string | null } | null;
+  contractLinked: boolean;
+  items: Array<{ change_request_item_id: string; entity_type: string; entity_id: string | null; field_name: string | null; current_value: unknown; proposed_value: unknown }>;
+};
+type PropertyRow = { asset_id: string; asset_name: string };
+type TenantRow = { tenant_id: string; tenant_name: string; external_tenant_code: string | null };
+type UnitRow = { unit_id: string; property_id: string; unit_code: string; unit_name: string | null; floor_label: string | null; unit_type: string | null; is_active: boolean };
+type ContractRow = { lease_contract_id: string; tenant_id: string; contract_type: string | null; contract_start_date: string | null; contract_end_date: string | null; tenant: { tenant_name: string } | null };
+type ContractUnitRow = { lease_contract_unit_id: string; lease_contract_id: string; unit: { property_id: string; unit_code: string; unit_name: string | null; floor_label: string | null; unit_type: string | null } | null };
+type UnitDraft = { unitId: string; rent: string; rentDuringFree: string; deposit: string; freeStart: string; freeEnd: string };
+type PageResponse<T> = { data: T[] | null; error: { message: string } | null };
+type ContractOption = { value: string; label: string; searchText?: string };
+async function fetchAllPages<T>(loadPage: (from: number, to: number) => PromiseLike<PageResponse<T>>): Promise<PageResponse<T>> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const page = await loadPage(from, from + 999);
+    if (page.error) return { data: null, error: page.error };
+    const batch = page.data ?? [];
+    rows.push(...batch);
+    if (batch.length < 1000) return { data: rows, error: null };
+  }
+}
+const ACTIVE = ['open', 'in_review', 'on_hold', 'resolved'];
+const COMPLETED = ['applied', 'excluded'];
+const typeTitle: Record<Category, string> = { new_contract: '新規契約', change: '契約変更', termination: '解約', other: 'その他' };
+const unitTypeTitle: Record<string, string> = { office: '事務所', residential: '住居', retail: '店舗', warehouse: '倉庫', storage: '倉庫', parking: '駐車場', bicycle_parking: '駐輪場', signage: '看板', antenna: 'アンテナ', other: 'その他' };
+const val = (payload: Record<string, unknown>, key: string) => {
+  const value = payload[key];
+  if (value && typeof value === 'object' && 'val' in value) return String((value as { val?: unknown }).val ?? '').trim();
+  return value === undefined || value === null ? '' : String(value).trim();
+};
+const appsuiteRecordUrl = (appId: string, dataId: string) => `https://sk-housing.dn-cloud.com/cgi-bin/dneo/appsuite.cgi?cmd=cdbbrowse&app_id=${appId}#view_id=2&id=${dataId}`;
+const openAppsuiteRecord = (event: React.MouseEvent<HTMLAnchorElement>, url: string) => {
+  event.preventDefault();
+  const popup = window.open(url, 'desknets-workflow', 'popup,width=1280,height=900,resizable=yes,scrollbars=yes');
+  if (!popup) window.open(url, '_blank', 'noopener,noreferrer');
+};
+const SOURCE_FIELDS = ['\u7269\u4ef6\u540d', '\u7269\u4ef6\u540d\u79f0', '\u5efa\u7269\u540d\u79f0', '\u30c6\u30ca\u30f3\u30c8\u540d', '\u5951\u7d04\u8005\u540d', '\u4f1a\u793e\u540d', '\u533a\u753b', '\u7533\u8acb\u5185\u5bb9', '\u53d6\u4e0b\u7406\u7531'];
+const CHANGE_AMOUNT_FIELDS = ['monthly_rent_amount', 'monthly_common_charge_amount', 'deposit_amount'];
+const CHANGE_DATE_FIELDS = ['contract_start_date', 'contract_end_date'];
+const categoryOf = (request: RequestRow): Category => {
+  if (request.request_type === 'contract_create') return 'new_contract';
+  if (request.request_type === 'contract_update') return 'change';
+  if (request.request_type === 'contract_terminate' || request.request_type === 'contract_cancellation_review') return 'termination';
+  if (request.classification_category === 'new_contract') return 'new_contract';
+  if (request.classification_category === 'change') return 'change';
+  if (request.classification_category === 'termination') return 'termination';
+  return 'other';
+};
+const propertyOf = (request: RequestRow) => val(request.source_payload, '物件名') || val(request.source_payload, '物件名称') || val(request.source_payload, '建物名称');
+const tenantOf = (request: RequestRow) => val(request.source_payload, 'テナント名') || val(request.source_payload, '契約者名') || val(request.source_payload, '会社名');
+const displaySource = (value: unknown): string => {
+  if (value === null || value === undefined || value === '') return '—';
+  if (Array.isArray(value)) return value.map(displaySource).filter((x) => x !== '—').join('、') || '—';
+  if (typeof value === 'object') {
+    if ('val' in value) return displaySource((value as { val: unknown }).val);
+    return Object.entries(value as Record<string, unknown>).map(([key, item]) => `${key}: ${displaySource(item)}`).join(' / ');
+  }
+  return String(value);
+};
+const currency = (value: string) => Number(value.replace(/,/g, '')) || 0;
+const yen = (value: number) => `${value.toLocaleString('ja-JP')}円`;
+const dateValue = (value: string) => {
+  const match = value.match(/^(\d{4})[年/.-](\d{1,2})[月/.-](\d{1,2})日?$/);
+  return match ? `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}` : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+};
+
+function ContractDropdown({ value, options, onChange, placeholder, disabled = false }: { value: string; options: ContractOption[]; onChange: (nextValue: string) => void; placeholder: string; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const selected = options.find((option) => option.value === value);
+  const filteredOptions = options.filter((option) => `${option.label} ${option.searchText ?? ''}`.toLocaleLowerCase('ja-JP').includes(search.trim().toLocaleLowerCase('ja-JP')));
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(120, Math.min(320, (openAbove ? spaceAbove : spaceBelow) - 8));
+      const width = Math.min(rect.width, window.innerWidth - 16);
+      setPosition({
+        top: openAbove ? Math.max(8, rect.top - maxHeight - 6) : Math.min(window.innerHeight - maxHeight - 8, rect.bottom + 6),
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+        width,
+        maxHeight,
+      });
+    };
+    const closeOutside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-contract-dropdown]')) setOpen(false);
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('pointerdown', closeOutside);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('pointerdown', closeOutside);
+    };
+  }, [open]);
+
+  return <>
+    <button ref={triggerRef} type="button" className="cr-preview-contract-trigger" aria-haspopup="listbox" aria-expanded={open} disabled={disabled} data-contract-dropdown onClick={() => { setSearch(''); setOpen((current) => !current); }}>
+      <span>{selected?.label ?? placeholder}</span><span className="cr-preview-contract-chevron" aria-hidden="true">▾</span>
+    </button>
+    {open && position && createPortal(<div className="cr-preview-contract-menu" role="listbox" data-contract-dropdown style={{ top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}>
+      <input autoFocus type="search" aria-label="契約を検索" placeholder="契約者名・契約番号で検索" value={search} onChange={(event) => setSearch(event.target.value)} />
+      <div className="cr-preview-contract-options">{filteredOptions.length ? filteredOptions.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === value} onClick={() => { onChange(option.value); setOpen(false); }}>{option.label}</button>) : <p>該当する契約がありません。</p>}</div>
+    </div>, document.body)}
+  </>;
+}
+
+export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole }) {
+  const [requests, setRequests] = useState<RequestRow[]>([]);
+  const [requestCounts, setRequestCounts] = useState({ active: 0, completed: 0 });
+  const [properties, setProperties] = useState<PropertyRow[]>([]);
+  const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [units, setUnits] = useState<UnitRow[]>([]);
+  const [contracts, setContracts] = useState<ContractRow[]>([]);
+  const [contractUnits, setContractUnits] = useState<ContractUnitRow[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [category, setCategory] = useState<Category | 'all'>('all');
+  const [source, setSource] = useState<'appsuite' | 'other'>('appsuite');
+  const [query, setQuery] = useState('');
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [dialog, setDialog] = useState(false);
+  const [propertyId, setPropertyId] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [newTenant, setNewTenant] = useState('');
+  const [contractType, setContractType] = useState('ordinary_lease');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [unitType, setUnitType] = useState('office');
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const [unitDrafts, setUnitDrafts] = useState<Record<string, UnitDraft>>({});
+  const [targetContractId, setTargetContractId] = useState('');
+  const [changeMemo, setChangeMemo] = useState('');
+  const [changeField, setChangeField] = useState('monthly_rent_amount');
+  const [changeValue, setChangeValue] = useState('');
+  const [effectiveDate, setEffectiveDate] = useState('');
+  const [noMemo, setNoMemo] = useState(false);
+  const [terminationDate, setTerminationDate] = useState('');
+  const [terminationContractId, setTerminationContractId] = useState('');
+  const [terminationPropertyId, setTerminationPropertyId] = useState('');
+  const [terminationSearch, setTerminationSearch] = useState('');
+  const [terminationSelectedUnitIds, setTerminationSelectedUnitIds] = useState<string[]>([]);
+
+  const load = useCallback(async () => {
+    if (!supabase) { setError('Supabaseの接続設定がありません。'); setLoading(false); return; }
+    setLoading(true); setError('');
+    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, row_version, updated_at, assigned_to, appsuite_code, classification_category, lease_contract_id, source_appsuite_record_id, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value)';
+    let activeQuery = supabase.from('change_request').select(selectFields).in('status', ACTIVE);
+    let completedQuery = supabase.from('change_request').select(selectFields).in('status', COMPLETED);
+    let completedCountQuery = supabase.from('change_request').select('change_request_id', { count: 'exact', head: true }).in('status', COMPLETED);
+    if (role === 'user') {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { setError('ログイン利用者を確認できません。'); setLoading(false); return; }
+      activeQuery = activeQuery.eq('assigned_to', user.id);
+      completedQuery = completedQuery.eq('assigned_to', user.id);
+      completedCountQuery = completedCountQuery.eq('assigned_to', user.id);
+    }
+    const [activeResult, completedResult, completedCountResult, propertyResult, tenantResult, unitResult, contractResult, contractUnitResult] = await Promise.all([
+      activeQuery.order('updated_at', { ascending: false }).limit(1000),
+      showCompleted ? completedQuery.order('updated_at', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null }),
+      completedCountQuery,
+      supabase.from('asset_master').select('asset_id, asset_name').order('asset_name'),
+      supabase.from('tenant_master').select('tenant_id, tenant_name, external_tenant_code').order('tenant_name'),
+      fetchAllPages<UnitRow>((from, to) => supabase!.from('unit_master').select('unit_id, property_id, unit_code, unit_name, floor_label, unit_type, is_active').eq('is_active', true).order('unit_id').range(from, to) as unknown as PromiseLike<PageResponse<UnitRow>>),
+      fetchAllPages<ContractRow>((from, to) => supabase!.from('lease_contract').select('lease_contract_id, tenant_id, contract_type, contract_start_date, contract_end_date, tenant:tenant_master(tenant_name)').neq('contract_status', 'draft').order('lease_contract_id').range(from, to) as unknown as PromiseLike<PageResponse<ContractRow>>),
+      fetchAllPages<ContractUnitRow>((from, to) => supabase!.from('lease_contract_unit').select('lease_contract_unit_id, lease_contract_id, unit:unit_master(property_id, unit_code, unit_name, floor_label, unit_type)').order('lease_contract_unit_id').range(from, to) as unknown as PromiseLike<PageResponse<ContractUnitRow>>),
+    ]);
+    const failed = activeResult.error ?? completedResult.error ?? completedCountResult.error ?? propertyResult.error ?? tenantResult.error ?? unitResult.error ?? contractResult.error ?? contractUnitResult.error;
+    if (failed) setError(`対応依頼を読み込めませんでした: ${failed.message}`);
+    else {
+      const activeRows = (activeResult.data ?? []) as unknown as RequestRow[];
+      const completedRows = (completedResult.data ?? []) as unknown as RequestRow[];
+      const appsuiteRecordIds = [...new Set(activeRows.filter((row) => row.source_type === 'desknets' && row.source_appsuite_record_id).map((row) => row.source_appsuite_record_id!))];
+      const linkedRecordIds = new Set<string>();
+      if (appsuiteRecordIds.length) {
+        const batchCount = Math.ceil(appsuiteRecordIds.length / 250);
+        const [contractLinkBatches, historicalLinkBatches] = await Promise.all([
+          Promise.all(Array.from({ length: batchCount }, (_, index) => {
+          const ids = appsuiteRecordIds.slice(index * 250, (index + 1) * 250);
+          return supabase!.from('workflow_contract_link').select('appsuite_record_id, lease_contract_id').in('appsuite_record_id', ids);
+          })),
+          Promise.all(Array.from({ length: batchCount }, (_, index) => {
+            const ids = appsuiteRecordIds.slice(index * 250, (index + 1) * 250);
+            return supabase!.from('workflow_historical_contract_link').select('appsuite_record_id').in('appsuite_record_id', ids);
+          })),
+        ]);
+        const linkError = contractLinkBatches.find((batch) => batch.error)?.error ?? historicalLinkBatches.find((batch) => batch.error)?.error;
+        if (linkError) {
+          setError(`契約との紐づきを確認できませんでした: ${linkError.message}`);
+          setLoading(false);
+          return;
+        }
+        for (const batch of contractLinkBatches) for (const link of batch.data ?? []) if (link.lease_contract_id) linkedRecordIds.add(link.appsuite_record_id);
+        for (const batch of historicalLinkBatches) for (const link of batch.data ?? []) linkedRecordIds.add(link.appsuite_record_id);
+      }
+      const activeWithLinkState = activeRows.map((row) => ({
+        ...row,
+        contractLinked: row.source_type === 'desknets' && (Boolean(row.lease_contract_id) || Boolean(row.source_appsuite_record_id && linkedRecordIds.has(row.source_appsuite_record_id))),
+      }));
+      const completedWithLinkState = completedRows.map((row) => ({ ...row, contractLinked: false }));
+      const openRows = activeWithLinkState.filter((row) => !row.contractLinked);
+      const contractLinkedRows = activeWithLinkState.filter((row) => row.contractLinked);
+      const rows = showCompleted ? [...completedWithLinkState, ...contractLinkedRows] : openRows;
+      setRequestCounts({ active: openRows.length, completed: (completedCountResult.count ?? 0) + contractLinkedRows.length });
+      setRequests(rows); setProperties(propertyResult.data ?? []); setTenants(tenantResult.data ?? []);
+      setUnits(unitResult.data ?? []); setContracts((contractResult.data ?? []) as unknown as ContractRow[]); setContractUnits(contractUnitResult.data ?? []);
+      setSelectedId((current) => rows.some((row) => row.change_request_id === current) ? current : rows[0]?.change_request_id ?? '');
+    }
+    setLoading(false);
+  }, [role, showCompleted]);
+  useEffect(() => { void load(); }, [load]);
+
+  const filtered = useMemo(() => requests.filter((request) => {
+    const isAppsuite = request.source_type === 'desknets';
+    if ((source === 'appsuite') !== isAppsuite) return false;
+    if (category !== 'all' && categoryOf(request) !== category) return false;
+    const term = query.trim().toLocaleLowerCase('ja-JP');
+    if (!term) return true;
+    return [request.title, request.summary, request.source_record?.ringi_number, request.appsuite_code,
+      propertyOf(request), tenantOf(request), ...Object.values(request.source_payload).map(displaySource)]
+      .filter(Boolean).join(' ').toLocaleLowerCase('ja-JP').includes(term);
+  }), [requests, source, category, query]);
+  const changeValueIsAmount = CHANGE_AMOUNT_FIELDS.includes(changeField);
+  const changeValueIsDate = CHANGE_DATE_FIELDS.includes(changeField);
+  const changeValueIsNotes = changeField === 'notes';
+  const formattedChangeValue = changeValueIsAmount && changeValue ? (Number(changeValue.replace(/,/g, '')) || 0).toLocaleString('ja-JP') : changeValue;
+  const selected = filtered.find((request) => request.change_request_id === selectedId) ?? filtered[0] ?? null;
+  useEffect(() => {
+    setPropertyId(''); setTenantId(''); setNewTenant(''); setSelectedUnitIds([]); setUnitDrafts({});
+    setTargetContractId(''); setChangeMemo(''); setChangeValue(''); setEffectiveDate(''); setNoMemo(false);
+    setTerminationContractId(''); setTerminationDate(''); setTerminationSearch(''); setTerminationSelectedUnitIds([]);
+    if (!selected) return;
+    const propertyName = propertyOf(selected);
+    const matchedProperty = properties.find((property) => property.asset_name === propertyName);
+    if (matchedProperty) setPropertyId(matchedProperty.asset_id);
+    setTerminationPropertyId(matchedProperty?.asset_id ?? '');
+    const tenantName = tenantOf(selected);
+    const matchedTenant = tenants.find((tenant) => tenant.tenant_name === tenantName);
+    if (matchedTenant) setTenantId(matchedTenant.tenant_id); else if (tenantName) setNewTenant(tenantName);
+    setStartDate(dateValue(val(selected.source_payload, '契約開始日') || val(selected.source_payload, '開始日')));
+    setEndDate(dateValue(val(selected.source_payload, '契約終了日') || val(selected.source_payload, '終了日')));
+    if (selected.lease_contract_id) { setTargetContractId(selected.lease_contract_id); setTerminationContractId(selected.lease_contract_id); }
+    const amount = val(selected.source_payload, '月額賃料') || val(selected.source_payload, '賃料');
+    const deposit = val(selected.source_payload, '敷金') || val(selected.source_payload, '保証金');
+    const rawUnit = val(selected.source_payload, '区画') || val(selected.source_payload, '区画番号');
+    const matchingUnit = matchedProperty && rawUnit ? units.find((unit) => unit.property_id === matchedProperty.asset_id && (unit.unit_code === rawUnit || unit.unit_name === rawUnit)) : undefined;
+    if (matchingUnit) {
+      setUnitType(matchingUnit.unit_type || 'office'); setSelectedUnitIds([matchingUnit.unit_id]);
+      setUnitDrafts({ [matchingUnit.unit_id]: { unitId: matchingUnit.unit_id, rent: amount, rentDuringFree: val(selected.source_payload, 'フリーレント期間中の賃料'), deposit, freeStart: dateValue(val(selected.source_payload, 'フリーレント開始日')), freeEnd: dateValue(val(selected.source_payload, 'フリーレント終了日')) } });
+    }
+  }, [selectedId]);
+  const matchingUnits = units.filter((unit) => unit.property_id === propertyId && unit.is_active && unit.unit_type === unitType);
+  const selectedUnits = units.filter((unit) => selectedUnitIds.includes(unit.unit_id));
+  const terminationCandidates = contracts.filter((contract) => {
+    const linkedUnits = contractUnits.filter((link) => link.lease_contract_id === contract.lease_contract_id && link.unit?.property_id === terminationPropertyId);
+    if (!terminationPropertyId || linkedUnits.length === 0) return false;
+    const term = terminationSearch.trim().toLocaleLowerCase('ja-JP');
+    if (!term) return true;
+    const propertyName = properties.find((property) => property.asset_id === terminationPropertyId)?.asset_name ?? '';
+    const unitText = linkedUnits.map((link) => [link.unit?.unit_code, link.unit?.unit_name, link.unit?.floor_label].filter(Boolean).join(' ')).join(' ');
+    return [contract.lease_contract_id, contract.tenant?.tenant_name, propertyName, unitText, contract.contract_start_date, contract.contract_end_date].filter(Boolean).join(' ').toLocaleLowerCase('ja-JP').includes(term);
+  });
+  const selectedTerminationContractUnits = contractUnits.filter((link) => link.lease_contract_id === terminationContractId);
+  const terminationHasMultipleUnits = selectedTerminationContractUnits.length > 1;
+  useEffect(() => {
+    if (!terminationContractId || !terminationPropertyId) return;
+    const linkedUnits = contractUnits.filter((link) => link.lease_contract_id === terminationContractId);
+    if (linkedUnits.length > 1) setTerminationSelectedUnitIds((current) => current.length ? current : linkedUnits.map((link) => link.lease_contract_unit_id));
+  }, [terminationContractId, terminationPropertyId, contractUnits]);
+  const validTerminationUnitIds = terminationSelectedUnitIds.filter((id) => selectedTerminationContractUnits.some((link) => link.lease_contract_unit_id === id));
+  const terminationSelectionReady = !terminationHasMultipleUnits || validTerminationUnitIds.length > 0;
+  const allTerminationUnitsSelected = selectedTerminationContractUnits.length > 0
+    && validTerminationUnitIds.length === selectedTerminationContractUnits.length;
+  const selectedTerminationUnitsAreParking = validTerminationUnitIds.length > 0
+    && selectedTerminationContractUnits.filter((link) => validTerminationUnitIds.includes(link.lease_contract_unit_id)).every((link) => link.unit?.unit_type === 'parking');
+  const terminationTargetScope = !terminationHasMultipleUnits || allTerminationUnitsSelected ? 'contract' : selectedTerminationUnitsAreParking ? 'parking' : 'unit';
+  const terminationUnitLabel = (link: ContractUnitRow) => [
+    properties.find((property) => property.asset_id === link.unit?.property_id)?.asset_name,
+    unitTypeTitle[link.unit?.unit_type ?? ''] ?? link.unit?.unit_type,
+    link.unit?.floor_label, link.unit?.unit_code, link.unit?.unit_name,
+  ].filter(Boolean).join(' / ');
+  const totalRent = selectedUnits.reduce((sum, unit) => sum + currency(unitDrafts[unit.unit_id]?.rent ?? ''), 0);
+  const totalFreeRent = selectedUnits.reduce((sum, unit) => sum + currency(unitDrafts[unit.unit_id]?.rentDuringFree ?? ''), 0);
+  const totalDeposit = selectedUnits.reduce((sum, unit) => sum + currency(unitDrafts[unit.unit_id]?.deposit ?? ''), 0);
+  const setUnitDraft = (id: string, key: keyof UnitDraft, value: string) => setUnitDrafts((current) => ({ ...current, [id]: { ...{ unitId: id, rent: '', rentDuringFree: '', deposit: '', freeStart: '', freeEnd: '' }, ...current[id], [key]: value } }));
+
+  const completeSavedRequest = async (requestId: string, savedVersion: number, status: string) => {
+    if (!supabase) return false;
+    let version = savedVersion;
+    if (status !== 'resolved') {
+      const { data, error: resolveError } = await supabase.rpc('resolve_change_request', { p_change_request_id: requestId, p_expected_row_version: version, p_resolution_payload: {} });
+      if (resolveError) { setError(`確認完了にできませんでした: ${resolveError.message}`); return false; }
+      const resolved = (Array.isArray(data) ? data[0] : data) as { row_version?: number } | null;
+      if (!resolved?.row_version) { setError('確認完了後の状態を取得できませんでした。'); return false; }
+      version = resolved.row_version;
+    }
+    const { error: applyError } = await supabase.rpc('apply_change_request_with_terms', { p_change_request_id: requestId, p_expected_row_version: version });
+    if (applyError) { setError(`契約データへ反映できませんでした: ${applyError.message}`); return false; }
+    return true;
+  };
+
+  const runManualComplete = async () => {
+    if (!selected || !supabase) return;
+    setWorking(true); setError('');
+    const { error: result } = await supabase.rpc('confirm_other_support_request', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version });
+    setWorking(false);
+    if (result) { setError(`完了にできませんでした: ${result.message}`); return; }
+    setDialog(false); setNotice('対応依頼を完了しました。'); await load();
+  };
+  const saveCreate = async () => {
+    if (!selected || !supabase || !propertyId || (!tenantId && !newTenant.trim()) || !selectedUnitIds.length) { setError('物件・テナント・契約区画を入力してください。'); return; }
+    setWorking(true); setError('');
+    const payloadUnits = selectedUnitIds.map((id) => {
+      const unit = units.find((entry) => entry.unit_id === id)!; const draft = unitDrafts[id] ?? { unitId: id, rent: '', rentDuringFree: '', deposit: '', freeStart: '', freeEnd: '' };
+      return { unit_id: id, monthly_rent_amount: currency(draft.rent), deposit_amount: currency(draft.deposit), free_rent_start_date: draft.freeStart || null, free_rent_end_date: draft.freeEnd || null, free_rent_monthly_amount: currency(draft.rentDuringFree), selected_unit_type: unit.unit_type };
+    });
+    const { data, error: saveError } = await supabase.rpc('save_contract_create_draft', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version, p_contract: { property_id: propertyId, ...(tenantId ? { tenant_id: tenantId } : { new_tenant_name: newTenant.trim() }), contract_type: contractType, contract_start_date: startDate || null, contract_end_date: endDate || null }, p_units: payloadUnits });
+    if (saveError) { setWorking(false); setError(`入力内容を保存できませんでした: ${saveError.message}`); return; }
+    const saved = (Array.isArray(data) ? data[0] : data) as { row_version?: number; status?: string } | null;
+    if (!saved?.row_version) { setWorking(false); setError('保存後の対応依頼を確認できませんでした。'); return; }
+    const completed = await completeSavedRequest(selected.change_request_id, saved.row_version, saved.status ?? selected.status);
+    setWorking(false); if (!completed) return;
+    setDialog(false); setNotice('契約レコードを作成し、対応依頼を完了しました。後続タスクは契約業務フローに表示されます。'); await load();
+  };
+  const saveChange = async () => {
+    if (!selected || !supabase || !targetContractId || !changeValue.trim()) { setError('対象契約と変更内容を入力してください。'); return; }
+    const operation = { action: 'set_field', entity_type: changeField.startsWith('contract_') || changeField === 'notes' ? 'lease_contract' : 'lease_contract_unit', ...(changeField.startsWith('contract_') || changeField === 'notes' ? {} : { entity_id: selected.items.find((item) => item.entity_type === 'lease_contract_unit')?.entity_id }), field_name: changeField.replace(/^contract_/, ''), value: changeValueIsAmount ? Number(changeValue.replace(/,/g, '')) : changeValue.trim(), ...(effectiveDate ? { effective_date: effectiveDate } : {}), memo: changeMemo.trim() };
+    if (changeField.startsWith('contract_') && changeField !== 'contract_type') operation.field_name = changeField;
+    setWorking(true); setError('');
+    const { data, error: saveError } = await supabase.rpc('save_contract_update_draft', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version, p_lease_contract_id: targetContractId, p_operations: [operation], p_no_system_reason: noMemo ? '覚書不要' : null });
+    if (saveError) { setWorking(false); setError(`変更内容を保存できませんでした: ${saveError.message}`); return; }
+    const saved = (Array.isArray(data) ? data[0] : data) as { row_version?: number; status?: string } | null;
+    if (!saved?.row_version) { setWorking(false); setError('保存後の対応依頼を確認できませんでした。'); return; }
+    const completed = await completeSavedRequest(selected.change_request_id, saved.row_version, saved.status ?? selected.status);
+    setWorking(false); if (!completed) return;
+    setDialog(false); setNotice(noMemo ? '契約内容を更新し、覚書作成タスクを省略して完了しました。' : '契約内容を更新し、契約業務フローへ覚書タスクを登録しました。'); await load();
+  };
+
+  const confirmSelected = async () => {
+    if (!selected || !supabase) return;
+    if (selected.contractLinked) { setDialog(false); setError('契約に紐づいているため、完了扱いの依頼は更新できません。'); return; }
+    if (selected.source_type !== 'desknets' || categoryOf(selected) === 'other') { await runManualComplete(); return; }
+    if (categoryOf(selected) === 'new_contract') { await saveCreate(); return; }
+    if (categoryOf(selected) === 'change') { await saveChange(); return; }
+    if (categoryOf(selected) === 'termination') {
+      if (!terminationContractId || !terminationDate || !terminationSelectionReady) { setError('対象契約・区画と解約日を入力してください。'); return; }
+      setWorking(true); setError('');
+      const { error: terminationError } = await supabase.rpc('confirm_appsuite_termination_request_direct', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version, p_contract_selections: [{ lease_contract_id: terminationContractId, lease_contract_unit_ids: terminationTargetScope === 'contract' ? [] : validTerminationUnitIds }], p_termination_date: terminationDate, p_target_scope: terminationTargetScope });
+      setWorking(false); if (terminationError) { setError(`解約を反映できませんでした: ${terminationError.message}`); return; }
+      setDialog(false); setNotice('解約を契約データへ反映し、対応依頼を完了しました。'); await load();
+    }
+  };
+
+  const categoryButtons: Array<Category | 'all'> = ['all', 'new_contract', 'change', 'termination', 'other'];
+  return <div className="cr-preview-page">
+    <header className="cr-preview-header"><div><span className="cr-preview-eyebrow">対応依頼</span><h1>対応依頼（新画面確認）</h1><p>原文を確認し、依頼の種類に応じた内容を入力して処理します。</p></div><button className="cr-preview-refresh" onClick={() => void load()} disabled={loading}>更新</button></header>
+    {error && <div className="cr-preview-alert error" role="alert">{error}</div>}{notice && <div className="cr-preview-alert" role="status">{notice}<button onClick={() => setNotice('')}>閉じる</button></div>}
+    <section className="cr-preview-toolbar"><div className="cr-preview-source-tabs"><button className={source === 'appsuite' ? 'active' : ''} onClick={() => setSource('appsuite')}>AppSuite由来</button><button className={source === 'other' ? 'active' : ''} onClick={() => setSource('other')}>AppSuite以外</button></div><label className="cr-preview-search"><span>フリーワード</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="稟議番号・物件名・契約者名" /></label></section>
+    <nav className="cr-preview-category-tabs" aria-label="対応依頼の種類">{categoryButtons.map((item) => <button key={item} className={category === item ? 'active' : ''} onClick={() => setCategory(item)}>{item === 'all' ? 'すべて' : typeTitle[item]}</button>)}</nav>
+    <main className="cr-preview-layout"><aside className="cr-preview-list"><div className="cr-preview-list-head"><strong>依頼一覧</strong><div className="cr-preview-count-tabs" aria-label="完了状態"><button type="button" className={!showCompleted ? 'active' : ''} aria-pressed={!showCompleted} onClick={() => setShowCompleted(false)}><span>未完了</span><b>{requestCounts.active}</b></button><button type="button" className={showCompleted ? 'active' : ''} aria-pressed={showCompleted} onClick={() => setShowCompleted(true)}><span>完了</span><b>{requestCounts.completed}</b></button></div></div>{loading ? <p className="cr-preview-empty">読み込み中…</p> : filtered.length === 0 ? <p className="cr-preview-empty">該当する依頼はありません。</p> : filtered.map((request) => <button key={request.change_request_id} className={`cr-preview-request ${selected?.change_request_id === request.change_request_id ? 'selected' : ''}`} onClick={() => { setSelectedId(request.change_request_id); setError(''); }}><span className="cr-preview-card-top"><b>{typeTitle[categoryOf(request)]}</b><time>{new Date(request.updated_at).toLocaleDateString('ja-JP')}</time></span><strong>{request.title}</strong><span>{propertyOf(request) || '—'} ・ {tenantOf(request) || '—'}</span><small>{request.source_record?.ringi_number || '—'}　/　{request.contractLinked ? '契約紐づけ済み' : request.status === 'open' ? '要確認' : request.status === 'in_review' ? '確認中' : request.status === 'on_hold' ? '保留' : request.status === 'applied' ? '完了' : request.status === 'excluded' ? '対象外' : request.status}</small></button>)}</aside>
+      <section className="cr-preview-detail">{!selected ? <p className="cr-preview-empty">左側から対応依頼を選択してください。</p> : <>
+        <header className="cr-preview-detail-head"><div><div className="cr-preview-tags"><span>{typeTitle[categoryOf(selected)]}</span><span>{selected.source_type === 'desknets' ? 'AppSuite' : 'AppSuite以外'}</span><span>{selected.contractLinked || selected.status === 'applied' ? '完了' : selected.status === 'excluded' ? '対象外' : '未完了'}</span>{selected.contractLinked && <span>契約紐づけ済み</span>}</div><h2>{selected.title}</h2><p>{selected.summary || '—'}</p></div></header>
+        {selected.contractLinked && <article className="cr-preview-card cr-preview-linked-note"><h3>契約紐づけ済み</h3><p>対象稟議は契約に紐づいているため、この画面では完了扱いです。</p></article>}
+        <div className="cr-preview-detail-grid"><article className="cr-preview-card cr-preview-source-card"><div className="cr-preview-source-heading"><div><span className="cr-preview-source-kicker">&#20381;&#38972;&#20803;&#12487;&#12540;&#12479;</span><h3>&#20381;&#38972;&#20869;&#23481;</h3></div>{selected.source_record?.president_approval_status && <span className="cr-preview-approval">{selected.source_record.president_approval_status}</span>}</div><div className="cr-preview-source-facts"><div className="cr-preview-source-fact"><dt>&#31291;&#35696;&#30058;&#21495;</dt><dd>{selected.source_record?.app_id && selected.source_record.data_id && selected.source_record.ringi_number ? <a className="cr-preview-ringi-link" href={appsuiteRecordUrl(selected.source_record.app_id, selected.source_record.data_id)} target="_blank" rel="noreferrer" onClick={(event) => openAppsuiteRecord(event, appsuiteRecordUrl(selected.source_record!.app_id, selected.source_record!.data_id))}>{selected.source_record.ringi_number} &#8599;</a> : selected.source_record?.ringi_number || '\u2014'}</dd></div><div className="cr-preview-source-fact"><dt>&#29289;&#20214;&#21517;</dt><dd>{propertyOf(selected) || '\u2014'}</dd></div><div className="cr-preview-source-fact"><dt>&#x5951;&#x7d04;&#x8005;&#x540d;</dt><dd>{tenantOf(selected) || '\u2014'}</dd></div>{SOURCE_FIELDS.map((field) => { const value = val(selected.source_payload, field); return value ? <div key={field} className={`cr-preview-source-fact ${field === '\u7533\u8acb\u5185\u5bb9' || field === '\u53d6\u4e0b\u7406\u7531' ? 'full' : ''}`}><dt>{field}</dt><dd className={field === '\u7533\u8acb\u5185\u5bb9' || field === '\u53d6\u4e0b\u7406\u7531' ? 'long-text' : ''}>{value}</dd></div> : null; })}</div></article>
+          {!selected.contractLinked && (selected.source_type !== 'desknets' || categoryOf(selected) === 'other') ? <article className="cr-preview-card"><h3>{selected.source_type === 'desknets' ? 'その他の申請' : 'AppSuite以外の依頼'}</h3><p>内容を確認し、必要な処理を手動で行ってから完了してください。</p><button className="cr-preview-primary cr-preview-manual-complete" onClick={() => setDialog(true)} disabled={working || selected.status === 'applied'}>確認して完了</button></article> : null}
+          {!selected.contractLinked && selected.source_type === 'desknets' && categoryOf(selected) === 'new_contract' && <article className="cr-preview-card cr-preview-form"><h3>新規契約の内容</h3><p>必須項目 <b className="required">必須</b>　任意項目 <b className="optional">任意</b></p><div className="cr-preview-fields"><label>物件 <b className="required">必須</b><select value={propertyId} onChange={(event) => { setPropertyId(event.target.value); setSelectedUnitIds([]); }}><option value="">選択してください</option>{properties.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.asset_name}</option>)}</select></label><label>既存テナント <b className="optional">任意</b><select value={tenantId} onChange={(event) => { setTenantId(event.target.value); if (event.target.value) setNewTenant(''); }}><option value="">新規テナントとして登録</option>{tenants.map((item) => <option key={item.tenant_id} value={item.tenant_id}>{item.tenant_name}{item.external_tenant_code ? `（${item.external_tenant_code}）` : ''}</option>)}</select></label>{!tenantId && <label>新規テナント名 <b className="required">必須</b><input value={newTenant} onChange={(event) => setNewTenant(event.target.value)} /></label>}<label>契約種別 <b className="required">必須</b><select value={contractType} onChange={(event) => setContractType(event.target.value)}><option value="ordinary_lease">普通賃貸借</option><option value="fixed_term_lease">定期賃貸借</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option><option value="warehouse">倉庫</option></select></label><label>契約開始日 <b className="required">必須</b><input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label><label>契約終了日 <b className="optional">任意</b><input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label></div>
+              <div className="cr-preview-section-row"><label>契約区画の種類<select value={unitType} onChange={(event) => { setUnitType(event.target.value); setSelectedUnitIds([]); }}><option value="office">事務所</option><option value="warehouse">倉庫</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option></select></label><a href="/leasing-map" target="_blank" rel="noreferrer">既存区画にない場合：区画を新規登録</a></div>
+              <div className="cr-preview-unit-picker">{matchingUnits.length === 0 ? <p>選択できる区画がありません。</p> : matchingUnits.map((unit) => <label key={unit.unit_id}><input type="checkbox" checked={selectedUnitIds.includes(unit.unit_id)} onChange={(event) => setSelectedUnitIds((current) => event.target.checked ? [...current, unit.unit_id] : current.filter((id) => id !== unit.unit_id))} /><span>{unit.floor_label || '—'}　{unit.unit_code}{unit.unit_name ? ` ${unit.unit_name}` : ''}</span></label>)}</div>
+              <div className="cr-preview-unit-cards">{selectedUnits.map((unit) => { const draft = unitDrafts[unit.unit_id] ?? { unitId: unit.unit_id, rent: '', rentDuringFree: '', deposit: '', freeStart: '', freeEnd: '' }; return <section className="cr-preview-unit-card" key={unit.unit_id}><h4>{unitTypeTitle[unit.unit_type ?? ''] || unitTypeTitle[unitType]}　{unit.unit_code}</h4><div className="cr-preview-fields"><label>月額賃料 <b className="required">必須</b><input inputMode="numeric" value={draft.rent} onChange={(event) => setUnitDraft(unit.unit_id, 'rent', event.target.value)} /></label><label>フリーレント期間（開始） <b className="optional">任意</b><input type="date" value={draft.freeStart} onChange={(event) => setUnitDraft(unit.unit_id, 'freeStart', event.target.value)} /></label><label>フリーレント期間（終了） <b className="optional">任意</b><input type="date" value={draft.freeEnd} onChange={(event) => setUnitDraft(unit.unit_id, 'freeEnd', event.target.value)} /></label><label>期間中の月額賃料 <b className="optional">任意</b><input inputMode="numeric" value={draft.rentDuringFree} onChange={(event) => setUnitDraft(unit.unit_id, 'rentDuringFree', event.target.value)} /></label><label>敷金 <b className="optional">任意</b><input inputMode="numeric" value={draft.deposit} onChange={(event) => setUnitDraft(unit.unit_id, 'deposit', event.target.value)} /></label></div></section>; })}</div>
+              <div className="cr-preview-totals"><span>月額賃料合計 <strong>{yen(totalRent)}</strong></span><span>フリーレント期間中合計 <strong>{yen(totalFreeRent)}</strong></span><span>敷金合計 <strong>{yen(totalDeposit)}</strong></span></div><div className="cr-preview-create-action"><button className="cr-preview-primary" disabled={working} onClick={() => setDialog(true)}>{working ? '処理中…' : '契約を作成して完了'}</button><p className="cr-preview-note">対応依頼の完了で契約レコードを作成し、レントロールと契約業務フローへ反映します。</p></div></article>}
+          {!selected.contractLinked && selected.source_type === 'desknets' && categoryOf(selected) === 'change' && <article className="cr-preview-card cr-preview-form"><h3>契約変更の内容</h3><p>対象契約と変更内容を入力します。原則、契約業務フローへ覚書作成タスクを登録します。</p><div className="cr-preview-fields"><label>対象契約 <b className="required">必須</b><ContractDropdown value={targetContractId} options={contracts.map((contract) => ({ value: contract.lease_contract_id, label: `${contract.tenant?.tenant_name || '—'} / ${contract.contract_start_date || '—'} - ${contract.contract_end_date || '—'}`, searchText: contract.lease_contract_id }))} onChange={setTargetContractId} placeholder={'\u5951\u7d04\u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044'} /></label><label>適用日 <b className="required">必須</b><input type="date" value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} /></label><label>変更項目 <b className="required">必須</b><select value={changeField} onChange={(event) => setChangeField(event.target.value)}><option value="monthly_rent_amount">月額賃料</option><option value="monthly_common_charge_amount">月額共益費</option><option value="deposit_amount">敷金</option><option value="contract_start_date">契約開始日</option><option value="contract_end_date">契約終了日</option><option value="notes">その他・備考</option></select></label><label>変更後の内容 <b className="required">必須</b>{changeValueIsDate ? <input type="date" value={changeValue} onChange={(event) => setChangeValue(event.target.value)} /> : changeValueIsNotes ? <textarea value={changeValue} onChange={(event) => setChangeValue(event.target.value)} /> : <input type="text" inputMode={changeValueIsAmount ? 'numeric' : 'text'} value={formattedChangeValue} onChange={(event) => setChangeValue(changeValueIsAmount ? event.target.value.replace(/\D/g, '') : event.target.value)} />}</label><label className="cr-preview-check"><input type="checkbox" checked={noMemo} onChange={(event) => setNoMemo(event.target.checked)} />覚書不要</label></div><label>備考・補足（段階賃料など）<textarea value={changeMemo} onChange={(event) => setChangeMemo(event.target.value)} /></label><div className="cr-preview-change-action"><button className="cr-preview-primary" onClick={() => setDialog(true)} disabled={working}>変更内容を確認</button><p className="cr-preview-note">確定前に「入力内容で契約データを更新します」と確認します。適用日以降のレントロールに反映します。</p></div></article>}
+          {!selected.contractLinked && selected.source_type === 'desknets' && categoryOf(selected) === 'termination' && <article className="cr-preview-card cr-preview-form"><h3>&#35299;&#32004;&#12398;&#20869;&#23481;</h3><p>&#23550;&#35937;&#29289;&#20214;&#12392;&#22865;&#32004;&#12434;&#30906;&#35469;&#12375;&#12289;&#35299;&#32004;&#26085;&#12434;&#20837;&#21147;&#12375;&#12390;&#12367;&#12384;&#12373;&#12356;&#12290;</p><div className="cr-preview-fields cr-preview-termination-fields"><label>&#23550;&#35937;&#29289;&#20214; <b className="required">&#24517;&#38920;</b><select value={terminationPropertyId} onChange={(event) => { setTerminationPropertyId(event.target.value); setTerminationContractId(''); setTerminationSelectedUnitIds([]); }}><option value="">&#29289;&#20214;&#12434;&#36984;&#25246;&#12375;&#12390;&#12367;&#12384;&#12373;&#12356;</option>{properties.map((property) => <option key={property.asset_id} value={property.asset_id}>{property.asset_name}</option>)}</select></label><label>&#12501;&#12522;&#12540;&#12527;&#12540;&#12489;<input value={terminationSearch} onChange={(event) => setTerminationSearch(event.target.value)} placeholder="&#22865;&#32004;&#32773;&#21517;&#12539;&#21306;&#30011;&#12539;&#22865;&#32004;&#30058;&#21495;" /></label><label className="cr-preview-contract-candidate">&#23550;&#35937;&#22865;&#32004; <b className="required">&#24517;&#38920;</b><ContractDropdown value={terminationContractId} options={terminationCandidates.map((contract) => { const unitsForContract = contractUnits.filter((link) => link.lease_contract_id === contract.lease_contract_id && link.unit?.property_id === terminationPropertyId); const unitLabel = unitsForContract.map(terminationUnitLabel).join(', '); return { value: contract.lease_contract_id, label: `${contract.tenant?.tenant_name || 'テナント未設定'} / ${unitLabel || '区画未登録'} / ${contract.contract_start_date || '日付未設定'} - ${contract.contract_end_date || '日付未設定'}`, searchText: contract.lease_contract_id }; })} onChange={(nextId) => { setTerminationContractId(nextId); setTerminationSelectedUnitIds(contractUnits.filter((link) => link.lease_contract_id === nextId).map((link) => link.lease_contract_unit_id)); }} placeholder={!terminationPropertyId ? '物件を選択すると契約候補が表示されます' : terminationCandidates.length ? '契約を選択してください' : '該当物件に契約候補はありません'} disabled={!terminationPropertyId} /></label>{terminationHasMultipleUnits && <fieldset className="cr-preview-termination-units"><legend>&#35299;&#32004;&#12377;&#12427;&#21306;&#30011; <b className="required">&#24517;&#38920;</b></legend><p>&#35299;&#32004;&#23550;&#35937;&#12398;&#21306;&#30011;&#12395;&#12481;&#12455;&#12483;&#12463;&#12375;&#12390;&#12367;&#12384;&#12373;&#12356;&#12290;&#12377;&#12409;&#12390;&#36984;&#25246;&#12377;&#12427;&#12392;&#22865;&#32004;&#20840;&#20307;&#12434;&#35299;&#32004;&#12375;&#12414;&#12377;&#12290;</p>{selectedTerminationContractUnits.length ? selectedTerminationContractUnits.map((link) => <label key={link.lease_contract_unit_id}><input type="checkbox" checked={validTerminationUnitIds.includes(link.lease_contract_unit_id)} onChange={(event) => setTerminationSelectedUnitIds((ids) => event.target.checked ? [...ids, link.lease_contract_unit_id] : ids.filter((id) => id !== link.lease_contract_unit_id))} />{terminationUnitLabel(link) || '\u533a\u753b\u540d\u672a\u8a2d\u5b9a'}</label>) : <p>&#36984;&#25246;&#12375;&#12383;&#29289;&#20214;&#12395;&#23550;&#35937;&#21306;&#30011;&#12364;&#12354;&#12426;&#12414;&#12379;&#12435;&#12290;</p>}</fieldset>}<label>&#35299;&#32004;&#26085; <b className="required">&#24517;&#38920;</b><input type="date" value={terminationDate} onChange={(event) => setTerminationDate(event.target.value)} /></label></div><div className="cr-preview-termination-action"><button className="cr-preview-primary" onClick={() => setDialog(true)} disabled={!terminationDate || !terminationContractId || !terminationSelectionReady || working}>&#22865;&#32004;&#12395;&#21453;&#26144;</button><p className="cr-preview-note">&#30906;&#23450;&#21069;&#12395;&#20869;&#23481;&#30906;&#35469;&#12480;&#12452;&#12450;&#12525;&#12464;&#12434;&#34920;&#31034;&#12375;&#12289;&#30906;&#23450;&#12377;&#12427;&#12392;&#22865;&#32004;&#12487;&#12540;&#12479;&#12434;&#26356;&#26032;&#12375;&#12414;&#12377;&#12290;</p></div></article>}
+        </div>
+        {selected.items.length > 0 && <article className="cr-preview-card"><h3>変更項目</h3><div className="cr-preview-changes"><div><b>項目</b><b>現在</b><b>変更後</b></div>{selected.items.map((item) => <div key={item.change_request_item_id}><strong>{item.field_name || '—'}</strong><span>{displaySource(item.current_value)}</span><span>{displaySource(item.proposed_value)}</span></div>)}</div></article>}
+      </>}</section>
+    </main>
+    {dialog && selected && <div className="cr-preview-modal-backdrop" role="presentation"><section className="cr-preview-modal" role="dialog" aria-modal="true" aria-labelledby="cr-preview-modal-title"><h2 id="cr-preview-modal-title">{selected.source_type !== 'desknets' || categoryOf(selected) === 'other' ? '内容を確認して完了' : categoryOf(selected) === 'termination' ? '解約内容の確認' : categoryOf(selected) === 'change' ? '変更内容の確認' : '新規契約の確認'}</h2>{selected.source_type !== 'desknets' || categoryOf(selected) === 'other' ? <p>この内容は完了後自動反映されません。必要箇所は手動で修正をしてください。</p> : categoryOf(selected) === 'change' ? <p>入力した内容で契約データを更新します。よろしいですか？</p> : categoryOf(selected) === 'termination' ? <p>確認した解約内容を契約データへ反映します。よろしいですか？</p> : <p>入力内容で契約レコードを作成し、対応依頼を完了します。よろしいですか？</p>}<div className="cr-preview-modal-actions"><button onClick={() => setDialog(false)} disabled={working}>戻る</button><button className="cr-preview-primary" onClick={() => void confirmSelected()} disabled={working}>{working ? '処理中…' : selected.source_type !== 'desknets' || categoryOf(selected) === 'other' ? '確認して完了' : '確定する'}</button></div></section></div>}
+  </div>;
+}
