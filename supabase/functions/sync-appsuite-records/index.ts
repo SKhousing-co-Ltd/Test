@@ -1,4 +1,4 @@
-import { adminClient, changed, corsHeaders, enrichRingiNumbers, errorMessage, fetchRecords, fetchStoredAppsuiteRecords, json, upsertAppsuiteRecords } from '../_shared/appsuite.ts';
+import { adminClient, changed, corsHeaders, enrichRingiNumbers, errorMessage, fetchRecords, fetchStoredAppsuiteRecords, json, resolveNrrPropertyFromRoom, upsertAppsuiteRecords } from '../_shared/appsuite.ts';
 
 async function syncApplication(appId: string) {
   const admin = adminClient();
@@ -8,7 +8,7 @@ async function syncApplication(appId: string) {
   if (runError) throw runError;
 
   try {
-    const records = await fetchRecords(appId);
+    const records = await resolveNrrPropertyFromRoom(admin, await fetchRecords(appId));
     const stored = await fetchStoredAppsuiteRecords(admin, appId);
     const existing = new Map(stored.map((row) => [row.data_id, row]));
     const inserted = records.filter((record) => !existing.has(record.data_id)).length;
