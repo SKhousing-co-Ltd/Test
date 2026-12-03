@@ -33,7 +33,7 @@
     "@vitejs/plugin-react": "latest",
     "supabase": "2.116.0",
     "typescript": "latest",
-    "vite": "latest"
+    "vite": "^8.4.1"
   },
   "overrides": {
     "exceljs": {
