@@ -1,4 +1,4 @@
-import { adminClient, changed, corsHeaders, enrichRingiNumbers, fetchRecords, fetchStoredAppsuiteRecords, json, listApplications, requireActiveUser } from '../_shared/appsuite.ts';
+import { adminClient, changed, corsHeaders, enrichRingiNumbers, fetchRecords, fetchStoredAppsuiteRecords, json, listApplications, requireActiveUser, resolveNrrPropertyFromRoom } from '../_shared/appsuite.ts';
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -20,7 +20,7 @@ Deno.serve(async (request) => {
     }
     if (!application || !application.is_sync_enabled) return json({ error: '同期対象として有効なアプリを選択してください' }, 400);
     const admin = adminClient();
-    const records = await fetchRecords(appId);
+    const records = await resolveNrrPropertyFromRoom(admin, await fetchRecords(appId));
     const stored = await fetchStoredAppsuiteRecords(admin, appId);
     const existing = new Map(stored.map((row) => [row.data_id, row]));
     const enrichedRecords = await enrichRingiNumbers(records, existing);
