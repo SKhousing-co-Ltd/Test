@@ -23,7 +23,7 @@
     "pdfjs-dist": "^5.4.54",
     "react": "latest",
     "react-dom": "latest",
-    "react-router-dom": "^7.18.1",
+    "react-router-dom": "^7.18.7",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
