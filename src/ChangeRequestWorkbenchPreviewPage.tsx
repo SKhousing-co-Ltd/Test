@@ -182,7 +182,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
 
   const load = useCallback(async () => {
     if (!supabase) { setError('Supabaseの接続設定がありません。'); setLoading(false); return; }
-    setLoading(true); setError('');
+    setLoading(true);
     const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, row_version, updated_at, assigned_to, appsuite_code, classification_category, lease_contract_id, source_appsuite_record_id, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, president_approval_status, property_name, tenant_name), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value)';
     let activeQuery = supabase.from('change_request').select(selectFields).in('status', ACTIVE);
     let completedQuery = supabase.from('change_request').select(selectFields).in('status', COMPLETED);
@@ -248,6 +248,16 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     setLoading(false);
   }, [role, showCompleted]);
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const dismissSuccessOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.cr-preview-toast.success')) return;
+      setNotice('');
+    };
+    document.addEventListener('pointerdown', dismissSuccessOnOutsideClick);
+    return () => document.removeEventListener('pointerdown', dismissSuccessOnOutsideClick);
+  }, [notice]);
 
   const filtered = useMemo(() => requests.filter((request) => {
     const isAppsuite = request.source_type === 'desknets';
@@ -363,7 +373,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
 
   const runManualComplete = async () => {
     if (!selected || !supabase) return;
-    setWorking(true); setError('');
+    setWorking(true);
     const { error: result } = await supabase.rpc('confirm_other_support_request', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version });
     setWorking(false);
     if (result) { setError(`完了にできませんでした: ${result.message}`); return; }
@@ -371,7 +381,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
   };
   const saveCreate = async () => {
     if (!selected || !supabase || !propertyId || (!tenantId && !newTenant.trim()) || !selectedUnitIds.length) { setError('物件・テナント・契約区画を入力してください。'); return; }
-    setWorking(true); setError('');
+    setWorking(true);
     const payloadUnits = selectedUnitIds.map((id) => {
       const unit = units.find((entry) => entry.unit_id === id)!; const draft = unitDrafts[id] ?? { unitId: id, rent: '', rentDuringFree: '', deposit: '', freeStart: '', freeEnd: '' };
       return { unit_id: id, monthly_rent_amount: currency(draft.rent), deposit_amount: currency(draft.deposit), free_rent_start_date: draft.freeStart || null, free_rent_end_date: draft.freeEnd || null, free_rent_monthly_amount: currency(draft.rentDuringFree), selected_unit_type: unit.unit_type };
@@ -389,7 +399,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     if (!contractLevelChange && !targetContractUnitId) { setError('変更対象の契約区画を選択してください。'); return; }
     const operation = { action: 'set_field', entity_type: contractLevelChange ? 'lease_contract' : 'lease_contract_unit', ...(!contractLevelChange ? { entity_id: targetContractUnitId } : {}), field_name: changeField.replace(/^contract_/, ''), value: changeValueIsAmount ? Number(changeValue.replace(/,/g, '')) : changeValue.trim(), ...(effectiveDate ? { effective_date: effectiveDate } : {}), memo: changeMemo.trim() };
     if (changeField.startsWith('contract_') && changeField !== 'contract_type') operation.field_name = changeField;
-    setWorking(true); setError('');
+    setWorking(true);
     const { data, error: saveError } = await supabase.rpc('save_contract_update_draft', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version, p_lease_contract_id: targetContractId, p_operations: [operation], p_no_system_reason: noMemo ? '覚書不要' : null });
     if (saveError) { setWorking(false); setError(`変更内容を保存できませんでした: ${saveError.message}`); return; }
     const saved = (Array.isArray(data) ? data[0] : data) as { row_version?: number; status?: string } | null;
@@ -405,7 +415,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     const fieldName = changeField;
     const table = contractLevelChange ? 'lease_contract' : 'lease_contract_unit';
     const idField = contractLevelChange ? 'lease_contract_id' : 'lease_contract_unit_id';
-    setWorking(true); setError('');
+    setWorking(true);
     const { data, error: fetchError } = await supabase.from(table).select(fieldName)
       .eq(idField, contractLevelChange ? targetContractId : targetContractUnitId)
       .eq('lease_contract_id', targetContractId).maybeSingle();
@@ -429,7 +439,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     if (categoryOf(selected) === 'change') { await saveChange(); return; }
     if (categoryOf(selected) === 'termination') {
       if (!terminationContractIds.length || !terminationDate || !terminationSelectionReady) { setError('対象契約・区画と解約日を入力してください。'); return; }
-      setWorking(true); setError('');
+      setWorking(true);
       const contractSelections = [...terminationContractIds].sort().map((leaseContractId) => ({ lease_contract_id: leaseContractId, lease_contract_unit_ids: terminationTargetScope === 'contract' ? [] : validTerminationUnitIds.filter((unitId) => selectedTerminationContractUnits.some((link) => link.lease_contract_unit_id === unitId && link.lease_contract_id === leaseContractId)) }));
       const { error: terminationError } = await supabase.rpc('confirm_appsuite_termination_request_direct', { p_change_request_id: selected.change_request_id, p_expected_row_version: selected.row_version, p_contract_selections: contractSelections, p_termination_date: terminationDate, p_target_scope: terminationTargetScope });
       setWorking(false); if (terminationError) { setError(`解約を反映できませんでした: ${terminationError.message}`); return; }
@@ -443,7 +453,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     {(error || notice) && <div className="cr-preview-toast-stack" aria-live="polite">{error && <div className="cr-preview-toast error" role="alert"><span>{error}</span><button type="button" aria-label="閉じる" onClick={() => setError('')}>&times;</button></div>}{notice && <div className="cr-preview-toast success" role="status"><span>{notice}</span><button type="button" aria-label="閉じる" onClick={() => setNotice('')}>&times;</button></div>}</div>}
     <section className="cr-preview-toolbar"><div className="cr-preview-source-tabs"><button className={source === 'appsuite' ? 'active' : ''} onClick={() => setSource('appsuite')}>AppSuite由来</button><button className={source === 'other' ? 'active' : ''} onClick={() => setSource('other')}>AppSuite以外</button></div><label className="cr-preview-search"><span>フリーワード</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="稟議番号・物件名・契約者名" /></label></section>
     <nav className="cr-preview-category-tabs" aria-label="対応依頼の種類">{categoryButtons.map((item) => <button key={item} className={category === item ? 'active' : ''} onClick={() => setCategory(item)}>{item === 'all' ? 'すべて' : typeTitle[item]}</button>)}</nav>
-    <main className="cr-preview-layout"><aside className="cr-preview-list" style={listPaneHeight ? { height: `${listPaneHeight}px` } : undefined}><div className="cr-preview-list-head"><strong>依頼一覧</strong><div className="cr-preview-count-tabs" aria-label="完了状態"><button type="button" className={!showCompleted ? 'active' : ''} aria-pressed={!showCompleted} onClick={() => setShowCompleted(false)}><span>未完了</span><b>{requestCounts.active}</b></button><button type="button" className={showCompleted ? 'active' : ''} aria-pressed={showCompleted} onClick={() => setShowCompleted(true)}><span>完了</span><b>{requestCounts.completed}</b></button></div></div>{loading ? <p className="cr-preview-empty">読み込み中…</p> : filtered.length === 0 ? <p className="cr-preview-empty">該当する依頼はありません。</p> : filtered.map((request) => <button key={request.change_request_id} className={`cr-preview-request ${selected?.change_request_id === request.change_request_id ? 'selected' : ''}`} onClick={() => { setSelectedId(request.change_request_id); setError(''); }}><span className="cr-preview-card-top"><b>{typeTitle[categoryOf(request)]}</b><time>{new Date(request.updated_at).toLocaleDateString('ja-JP')}</time></span><strong>{request.title}</strong><span>{propertyOf(request) || propertyFromNrrRoom(request, units, properties) || '—'} ・ {tenantOf(request) || '—'}</span><small>{request.source_record?.ringi_number || '—'}　/　{request.contractLinked ? '契約紐づけ済み' : request.status === 'open' ? '要確認' : request.status === 'in_review' ? '確認中' : request.status === 'on_hold' ? '保留' : request.status === 'applied' ? '完了' : request.status === 'excluded' ? '対象外' : request.status}</small></button>)}</aside>
+    <main className="cr-preview-layout"><aside className="cr-preview-list" style={listPaneHeight ? { height: `${listPaneHeight}px` } : undefined}><div className="cr-preview-list-head"><strong>依頼一覧</strong><div className="cr-preview-count-tabs" aria-label="完了状態"><button type="button" className={!showCompleted ? 'active' : ''} aria-pressed={!showCompleted} onClick={() => setShowCompleted(false)}><span>未完了</span><b>{requestCounts.active}</b></button><button type="button" className={showCompleted ? 'active' : ''} aria-pressed={showCompleted} onClick={() => setShowCompleted(true)}><span>完了</span><b>{requestCounts.completed}</b></button></div></div>{loading ? <p className="cr-preview-empty">読み込み中…</p> : filtered.length === 0 ? <p className="cr-preview-empty">該当する依頼はありません。</p> : filtered.map((request) => <button key={request.change_request_id} className={`cr-preview-request ${selected?.change_request_id === request.change_request_id ? 'selected' : ''}`} onClick={() => setSelectedId(request.change_request_id)}><span className="cr-preview-card-top"><b>{typeTitle[categoryOf(request)]}</b><time>{new Date(request.updated_at).toLocaleDateString('ja-JP')}</time></span><strong>{request.title}</strong><span>{propertyOf(request) || propertyFromNrrRoom(request, units, properties) || '—'} ・ {tenantOf(request) || '—'}</span><small>{request.source_record?.ringi_number || '—'}　/　{request.contractLinked ? '契約紐づけ済み' : request.status === 'open' ? '要確認' : request.status === 'in_review' ? '確認中' : request.status === 'on_hold' ? '保留' : request.status === 'applied' ? '完了' : request.status === 'excluded' ? '対象外' : request.status}</small></button>)}</aside>
       <section className="cr-preview-detail" ref={detailPaneRef}>{!selected ? <p className="cr-preview-empty">左側から対応依頼を選択してください。</p> : <>
         <header className="cr-preview-detail-head"><div><div className="cr-preview-tags"><span>{typeTitle[categoryOf(selected)]}</span><span>{selected.source_type === 'desknets' ? 'AppSuite' : 'AppSuite以外'}</span><span>{selected.contractLinked || selected.status === 'applied' ? '完了' : selected.status === 'excluded' ? '対象外' : '未完了'}</span>{selected.contractLinked && <span>契約紐づけ済み</span>}</div><h2>{selected.title}</h2><p>{selected.summary || '—'}</p></div></header>
         {selected.contractLinked && <article className="cr-preview-card cr-preview-linked-note"><h3>契約紐づけ済み</h3><p>対象稟議は契約に紐づいているため、この画面では完了扱いです。</p></article>}

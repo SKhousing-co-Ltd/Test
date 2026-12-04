@@ -18,12 +18,17 @@ type Contract = {
   contract_status: string;
   contract_type: string | null;
   contract_start_date: string | null;
+  contract_end_date: string | null;
   contract_content_reviewed_at?: string | null;
   contract_document_completed_at?: string | null;
   btob_registered_at?: string | null;
   tenant: { tenant_name: string } | null;
   contract_units: Array<{
+    lease_contract_unit_id: string;
     unit_id: string;
+    row_version: number;
+    lease_start_date: string | null;
+    lease_end_date: string | null;
     monthly_rent_amount: number | null;
     monthly_common_charge_amount: number | null;
     deposit_amount: number | null;
@@ -34,8 +39,18 @@ type Contract = {
       floor_label: string | null;
       unit_type: string;
     } | null;
+    terms: Array<{
+      lease_contract_unit_term_id: string;
+      lease_contract_amendment_id: string | null;
+      effective_from: string;
+      effective_to: string | null;
+      monthly_rent_amount: number | null;
+      monthly_common_charge_amount: number | null;
+    }> | null;
   }> | null;
 };
+type RentChange = { action: 'upsert' | 'remove'; effective_from: string; monthly_rent_amount?: number; monthly_common_charge_amount?: number | null };
+const todayInJapan = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
 type Workflow = {
   id: string;
   title: string;
@@ -123,6 +138,12 @@ export function ContractAdminPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [rentEffectiveFrom, setRentEffectiveFrom] = useState("");
+  const [rentAmount, setRentAmount] = useState("");
+  const [commonChargeAmount, setCommonChargeAmount] = useState("");
+  const [rentReason, setRentReason] = useState("");
+  const [rentCancelDate, setRentCancelDate] = useState("");
+  const [rentSaving, setRentSaving] = useState(false);
   const setBtoB = async (registered: boolean) => {
     if (!supabase || !selectedId) return;
     setBusy(true);
@@ -171,7 +192,7 @@ export function ContractAdminPage() {
     const result = await supabase
       .from("lease_contract")
       .select(
-        "lease_contract_id, contract_status, contract_type, contract_start_date, contract_content_reviewed_at, contract_document_completed_at, btob_registered_at, tenant:tenant_master(tenant_name), contract_units:lease_contract_unit!inner(unit_id, monthly_rent_amount, monthly_common_charge_amount, deposit_amount, unit:unit_master!inner(property_id, unit_code, unit_name, floor_label, unit_type))",
+        "lease_contract_id, contract_status, contract_type, contract_start_date, contract_end_date, contract_content_reviewed_at, contract_document_completed_at, btob_registered_at, tenant:tenant_master(tenant_name), contract_units:lease_contract_unit!inner(lease_contract_unit_id, unit_id, row_version, lease_start_date, lease_end_date, monthly_rent_amount, monthly_common_charge_amount, deposit_amount, terms:lease_contract_unit_term(lease_contract_unit_term_id, lease_contract_amendment_id, effective_from, effective_to, monthly_rent_amount, monthly_common_charge_amount), unit:unit_master!inner(property_id, unit_code, unit_name, floor_label, unit_type))",
       )
       .eq("contract_units.unit.property_id", propertyId)
       .order("updated_at", { ascending: false });
@@ -285,6 +306,7 @@ export function ContractAdminPage() {
       contract_type: row.contract_type ?? "other",
       contract_status: row.contract_status,
       contract_start_date: row.contract_start_date ?? "",
+      contract_end_date: row.contract_end_date ?? "",
       monthly_rent_amount: String(allocation.monthly_rent_amount ?? ""),
       monthly_common_charge_amount: String(
         allocation.monthly_common_charge_amount ?? "",
@@ -295,11 +317,18 @@ export function ContractAdminPage() {
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase) return;
+    if (draft.monthly_rent_amount.trim() && !draft.contract_start_date) {
+      setError("賃料を入力する場合は契約開始日を入力してください。");
+      return;
+    }
+    const selectedAllocation = contracts.find((contract) => contract.lease_contract_id === selectedId)?.contract_units?.[0];
     setBusy(true);
     setError("");
     const result = await supabase.rpc("admin_upsert_lease_contract", {
       p_payload: {
         ...draft,
+        monthly_rent_amount: selectedAllocation?.monthly_rent_amount ?? draft.monthly_rent_amount,
+        monthly_common_charge_amount: selectedAllocation?.monthly_common_charge_amount ?? draft.monthly_common_charge_amount,
         lease_contract_id: selectedId || null,
         unit_id: draft.unit_id === "__new__" ? null : draft.unit_id,
         source_system: selectedId ? undefined : "manual",
@@ -311,6 +340,25 @@ export function ContractAdminPage() {
       await loadContracts(draft.property_id);
     }
     setBusy(false);
+  };
+  const saveRentSchedule = async (change: RentChange) => {
+    if (!supabase || !selectedId) return;
+    const allocation = contracts.find((contract) => contract.lease_contract_id === selectedId)?.contract_units?.[0];
+    if (!allocation) return setError("契約区画を読み込めませんでした。");
+    setRentSaving(true);
+    setError("");
+    const { error: scheduleError } = await supabase.rpc("apply_contract_unit_rent_schedule", {
+      p_lease_contract_unit_id: allocation.lease_contract_unit_id,
+      p_expected_row_version: allocation.row_version,
+      p_changes: [change],
+      p_reason: rentReason.trim(),
+    });
+    setRentSaving(false);
+    if (scheduleError) { setError(`賃料履歴を保存できませんでした: ${scheduleError.message}`); return; }
+    setMessage("賃料履歴を保存しました。");
+    setRentReason("");
+    setRentCancelDate("");
+    await loadContracts(draft.property_id);
   };
   return (
     <section className="contract-admin-page">
@@ -402,6 +450,26 @@ export function ContractAdminPage() {
           )}
         </section>
       )}
+      {selectedId && (() => {
+        const allocation = contracts.find((contract) => contract.lease_contract_id === selectedId)?.contract_units?.[0];
+        if (!allocation) return null;
+        const unitType = allocation.unit?.unit_type;
+        if (unitType === "parking" || unitType === "bicycle_parking") return <section className="contract-admin-rent-history"><h3>賃料履歴</h3><p>駐車場・駐輪場料金は専用の料金履歴で管理します。この契約台帳では編集しません。</p></section>;
+        const terms = allocation.terms ?? [];
+        return <section className="contract-admin-rent-history">
+          <h3>賃料・共益費の履歴</h3>
+          <p>適用開始日ごとの金額を確認・変更します。適用済みの履歴は削除できません。将来分は取消できます。</p>
+          {terms.length ? <div className="contract-admin-rent-table"><table><thead><tr><th>適用期間</th><th>月額賃料</th><th>月額共益費</th><th>操作</th></tr></thead><tbody>{terms.map((term) => { const hasPreviousTerm = terms.some((previous) => previous.effective_from < term.effective_from); return <tr key={term.lease_contract_unit_term_id}><td>{term.effective_from} ～ {term.effective_to ?? "継続"}</td><td>{term.monthly_rent_amount?.toLocaleString("ja-JP") ?? "—"}円</td><td>{term.monthly_common_charge_amount?.toLocaleString("ja-JP") ?? "—"}円</td><td className="contract-admin-rent-actions"><button type="button" className="secondary-button" onClick={() => { setRentEffectiveFrom(term.effective_from); setRentAmount(String(term.monthly_rent_amount ?? "")); setCommonChargeAmount(String(term.monthly_common_charge_amount ?? "")); setRentCancelDate(""); }}>この履歴を修正</button>{term.effective_from > todayInJapan() && hasPreviousTerm && !term.lease_contract_amendment_id ? <button type="button" className="text-button" onClick={() => setRentCancelDate(term.effective_from)}>将来履歴を削除</button> : null}</td></tr>; })}</tbody></table></div> : <p className="contract-admin-rent-empty">賃料履歴がありません。契約開始日以降の適用開始日と金額を登録してください。</p>}
+          <div className="contract-admin-rent-editor">
+            <label>適用開始日<input type="date" min={allocation.lease_start_date ?? draft.contract_start_date} max={(allocation.lease_end_date ?? draft.contract_end_date) || undefined} value={rentEffectiveFrom} onChange={(event) => setRentEffectiveFrom(event.target.value)} /></label>
+            <label>月額賃料<input type="number" min="0" step="1" value={rentAmount} onChange={(event) => setRentAmount(event.target.value)} /></label>
+            <label>月額共益費<input type="number" min="0" step="1" value={commonChargeAmount} onChange={(event) => setCommonChargeAmount(event.target.value)} /></label>
+            <label className="reason">変更理由<textarea rows={2} value={rentReason} onChange={(event) => setRentReason(event.target.value)} /></label>
+            <button type="button" className="primary-button" disabled={rentSaving || Boolean(rentCancelDate) || !rentEffectiveFrom || !rentAmount.trim() || !rentReason.trim()} onClick={() => void saveRentSchedule({ action: "upsert", effective_from: rentEffectiveFrom, monthly_rent_amount: Number(rentAmount), monthly_common_charge_amount: commonChargeAmount.trim() ? Number(commonChargeAmount) : null })}>{rentSaving ? "保存中…" : "履歴を保存"}</button>
+          </div>
+          {rentCancelDate ? <div className="contract-admin-rent-cancel"><span>{rentCancelDate}適用予定の削除を準備中です。変更理由を入力して確定してください。</span><button type="button" className="primary-button" disabled={rentSaving || !rentReason.trim()} onClick={() => void saveRentSchedule({ action: "remove", effective_from: rentCancelDate })}>{rentSaving ? "削除中…" : "将来履歴を削除"}</button><button type="button" className="text-button" disabled={rentSaving} onClick={() => setRentCancelDate("")}>戻る</button></div> : null}
+        </section>;
+      })()}
       <form onSubmit={(e) => void save(e)}>
         <div className="admin-form-grid">
           <label>
@@ -516,6 +584,7 @@ export function ContractAdminPage() {
             <input
               type="date"
               value={draft.contract_start_date}
+              required={Boolean(draft.monthly_rent_amount.trim())}
               onChange={(e) => update("contract_start_date", e.target.value)}
             />
           </label>
@@ -527,22 +596,28 @@ export function ContractAdminPage() {
               onChange={(e) => update("contract_end_date", e.target.value)}
             />
           </label>
-          <label>
+          {!selectedId && draft.unit_type !== "parking" && draft.unit_type !== "bicycle_parking" && <label>
             月額賃料
             <input
+              type="number"
+              min="0"
+              step="1"
               value={draft.monthly_rent_amount}
               onChange={(e) => update("monthly_rent_amount", e.target.value)}
             />
-          </label>
-          <label>
+          </label>}
+          {!selectedId && draft.unit_type !== "parking" && draft.unit_type !== "bicycle_parking" && <label>
             月額共益費
             <input
+              type="number"
+              min="0"
+              step="1"
               value={draft.monthly_common_charge_amount}
               onChange={(e) =>
                 update("monthly_common_charge_amount", e.target.value)
               }
             />
-          </label>
+          </label>}
           <label>
             敷金・保証金
             <input
