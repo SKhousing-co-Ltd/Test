@@ -1,0 +1,55 @@
+.dashboard-info-admin { display: grid; gap: 15px; }
+.dashboard-info-admin-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; }
+.dashboard-info-admin-heading h1 { margin: 4px 0 6px; color: #eaf3ff; font-size: 22px; }
+.dashboard-info-admin-heading p:not(.section-kicker) { margin: 0; color: #a9bdd3; font-size: 11px; }
+.dashboard-info-primary, .dashboard-info-secondary { border: 0; border-radius: 6px; padding: 9px 13px; font: inherit; font-size: 10px; font-weight: 800; cursor: pointer; }
+.dashboard-info-primary { color: #09233c; background: #92d9df; }
+.dashboard-info-primary:hover:not(:disabled) { background: #b0e8ea; }
+.dashboard-info-secondary { border: 1px solid #45617e; color: #c7d8e8; background: #142f4b; }
+.dashboard-info-primary:disabled, .dashboard-info-secondary:disabled { cursor: wait; opacity: .6; }
+.dashboard-info-message { margin: 0; border: 1px solid #395c77; border-radius: 7px; padding: 10px 12px; font-size: 10px; }
+.dashboard-info-message.error { border-color: #854b5a; color: #ffc5cc; background: #3a2036; }
+.dashboard-info-message.success { border-color: #357568; color: #a9e8d3; background: #133b40; }
+.dashboard-info-empty { margin: 0; border: 1px dashed #365573; border-radius: 9px; padding: 30px 20px; color: #9cb2c9; background: rgb(8 30 59 / 82%); font-size: 11px; text-align: center; }
+.dashboard-info-post-list { display: grid; gap: 10px; }
+.dashboard-info-post { border: 1px solid #2b4d6e; border-radius: 9px; padding: 15px 17px; background: rgb(8 30 59 / 82%); }
+.dashboard-info-post.is-hidden { opacity: .76; }
+.dashboard-info-post-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.dashboard-info-post-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dashboard-info-post-title-row h2 { margin: 0; color: #e4eef9; font-size: 14px; }
+.dashboard-info-post-header time { display: block; margin-top: 5px; color: #92a9c1; font-size: 9px; }
+.dashboard-info-status { border-radius: 999px; padding: 3px 7px; font-size: 8px; font-weight: 700; }
+.dashboard-info-status.visible { color: #a9e8d3; background: #17413e; }
+.dashboard-info-status.hidden { color: #d8c5a5; background: #4a3b28; }
+.dashboard-info-toggle { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: #c5d6e8; font-size: 10px; cursor: pointer; }
+.dashboard-info-toggle input { width: 15px; height: 15px; accent-color: #92d9df; }
+.dashboard-info-toggle input:disabled { cursor: wait; }
+.dashboard-info-post-content { margin: 13px 0 0; color: #bdccdc; font-size: 11px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dashboard-info-attachments, .dashboard-info-selected-files { display: grid; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.dashboard-info-attachments li, .dashboard-info-selected-files li { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid #2d4d69; border-radius: 6px; padding: 7px 9px; color: #adc4da; background: #0a2340; font-size: 9px; }
+.dashboard-info-attachments a { color: #a9e1eb; text-decoration: none; overflow-wrap: anywhere; }
+.dashboard-info-attachments a:hover { text-decoration: underline; }
+.dashboard-info-attachments small { flex: 0 0 auto; color: #839ab1; font-size: 8px; }
+.dashboard-info-backdrop { position: fixed; z-index: 1500; inset: 0; display: grid; place-items: center; overflow-y: auto; padding: 22px; background: rgb(4 13 26 / 70%); backdrop-filter: blur(4px); }
+.dashboard-info-dialog { width: min(620px, 100%); max-height: min(92vh, 900px); overflow: auto; border: 1px solid #345675; border-radius: 11px; color: #dbe8f5; background: #0b2541; box-shadow: 0 24px 70px rgb(0 0 0 / 40%); }
+.dashboard-info-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid #294764; padding: 15px 18px; }
+.dashboard-info-dialog-header p { margin: 0 0 4px; color: #77bdcc; font-size: 8px; font-weight: 800; letter-spacing: .1em; }
+.dashboard-info-dialog-header h2 { margin: 0; color: #ecf4fb; font-size: 15px; }
+.dashboard-info-dialog-header > button { width: 28px; height: 28px; border: 1px solid #3c5b77; border-radius: 6px; color: #bbccdc; background: #102f4c; font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.dashboard-info-dialog form { display: grid; gap: 14px; padding: 17px 18px 14px; }
+.dashboard-info-field { display: grid; gap: 6px; color: #b4c7da; font-size: 10px; font-weight: 700; }
+.dashboard-info-field input, .dashboard-info-field textarea { width: 100%; box-sizing: border-box; border: 1px solid #385b7b; border-radius: 6px; padding: 9px 10px; color: #e1edf8; background: #091f3b; font: inherit; font-size: 11px; }
+.dashboard-info-field textarea { min-height: 150px; resize: vertical; line-height: 1.6; }
+.dashboard-info-field input:focus, .dashboard-info-field textarea:focus { outline: 2px solid #67b9d0; outline-offset: 1px; }
+.dashboard-info-file-area { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px dashed #3b5d79; border-radius: 7px; padding: 11px; }
+.dashboard-info-file-area > div { display: grid; gap: 4px; }
+.dashboard-info-file-area strong { color: #dbe8f5; font-size: 10px; }
+.dashboard-info-file-area small { color: #94abc1; font-size: 8px; line-height: 1.5; }
+.dashboard-info-file-button { position: relative; flex: 0 0 auto; overflow: hidden; border: 1px solid #52728d; border-radius: 6px; padding: 8px 10px; color: #d7e8f4; background: #173954; font-size: 9px; font-weight: 700; cursor: pointer; }
+.dashboard-info-file-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.dashboard-info-selected-files { margin-top: -8px; }
+.dashboard-info-selected-files li > span { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.dashboard-info-selected-files li small { color: #849bb2; font-size: 8px; }
+.dashboard-info-selected-files button { flex: 0 0 auto; border: 0; color: #f0bfc6; background: transparent; font: inherit; font-size: 9px; cursor: pointer; }
+.dashboard-info-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin: 3px -18px -14px; border-top: 1px solid #294764; padding: 12px 18px; }
+@media (max-width: 560px) { .dashboard-info-admin-heading { align-items: flex-start; flex-direction: column; } .dashboard-info-post { padding: 12px; } .dashboard-info-backdrop { align-items: end; padding: 10px; } .dashboard-info-dialog { max-height: 94vh; } .dashboard-info-file-area { align-items: flex-start; flex-direction: column; } }

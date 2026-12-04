@@ -19,6 +19,7 @@ const adminItems = [
   { to: '/admin/assets', icon: '⌂', title: '物件登録', description: '物件の基本情報を登録・更新します。', category: '物件マスタ' },
   { to: '/settings/tenant-billing', icon: '⚙', title: 'テナント請求設定', description: 'テナント請求に関するシステム設定を管理します。', category: '請求設定' },
   { to: '/admin/dashboard-app-links', icon: '↗', title: '業務アプリのリンク設定', description: 'ダッシュボードに表示する業務アプリの接続先を設定します。', category: 'ダッシュボード' },
+  { to: '/admin/dashboard-info', icon: 'ℹ', title: 'Info投稿', description: 'ダッシュボードに表示する周知投稿と添付ファイルを管理します。', category: 'ダッシュボード' },
   { to: '/admin/schema-explorer', icon: '◎', title: 'スキーマ探索', description: 'データベースのテーブル構成と関連を確認します。', category: 'システム情報' },
   { to: '/admin/case-progress-migration', icon: '⇄', title: '案件移行検証', description: '案件移行データの確認と検証を行います。', category: 'データ移行' },
   { to: '/admin/parking-fee-cleanup', icon: '¥', title: '駐車料金一括整備', description: '駐車料金や契約終了日をまとめて整備します。', category: 'データ整備' },

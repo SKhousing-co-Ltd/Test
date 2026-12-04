@@ -28,6 +28,8 @@ type AppLinkRecord = {
   is_visible: boolean;
   display_order: number;
 };
+type DashboardInfoAttachment = { id: string; file_name: string; storage_path: string; file_size: number };
+type DashboardInfoPost = { id: string; title: string; content: string; created_at: string; attachments: DashboardInfoAttachment[] };
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 });
 const dateLabel = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
@@ -43,6 +45,10 @@ function tokyoDate(date: Date) {
 export function OperationsDashboard({ userName }: { userName: string }) {
   const [properties, setProperties] = useState<PropertySummary[]>([]);
   const [appLinks, setAppLinks] = useState<AppLinkRecord[]>([]);
+  const [infoPosts, setInfoPosts] = useState<DashboardInfoPost[]>([]);
+  const [infoFileUrls, setInfoFileUrls] = useState<Record<string, string>>({});
+  const [infoLoading, setInfoLoading] = useState(true);
+  const [infoError, setInfoError] = useState('');
   const [requestCount, setRequestCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [requestLoading, setRequestLoading] = useState(true);
@@ -57,13 +63,19 @@ export function OperationsDashboard({ userName }: { userName: string }) {
         setRequestError('データベースに接続できません。');
         setLoading(false);
         setRequestLoading(false);
+        setInfoLoading(false);
         return;
       }
 
-      const [summaryResult, linksResult, teamResult] = await Promise.all([
+      const [summaryResult, linksResult, teamResult, infoResult] = await Promise.all([
         supabase.rpc('rent_roll_dashboard_summary', { p_as_of_date: tokyoDate(new Date()) }),
         supabase.from('dashboard_external_app_link').select('app_key, title, description, target_url, is_visible, display_order').eq('is_visible', true).order('display_order', { ascending: true }).order('title', { ascending: true }),
         supabase.rpc('current_account_department_user_ids'),
+        supabase.from('dashboard_info_post')
+          .select('id, title, content, created_at, attachments:dashboard_info_post_attachment(id, file_name, storage_path, file_size)')
+          .eq('is_visible', true)
+          .order('created_at', { ascending: false })
+          .limit(5),
       ]);
       if (cancelled) return;
       if (summaryResult.error) {
@@ -81,6 +93,24 @@ export function OperationsDashboard({ userName }: { userName: string }) {
 
       if (linksResult.error) setError((current) => current ? `${current} 業務アプリのリンク設定も読み込めませんでした。` : '業務アプリのリンク設定を読み込めませんでした。');
       else setAppLinks((linksResult.data ?? []) as AppLinkRecord[]);
+
+      if (infoResult.error) setInfoError('Info投稿を読み込めませんでした。');
+      else {
+        const posts = (infoResult.data ?? []) as DashboardInfoPost[];
+        setInfoPosts(posts);
+        const paths = [...new Set(posts.flatMap((post) => post.attachments.map((attachment) => attachment.storage_path)))];
+        if (paths.length) {
+          const { data: signedFiles, error: signedError } = await supabase.storage.from('dashboard-info-files').createSignedUrls(paths, 3600);
+          if (cancelled) return;
+          if (signedError) setInfoError('Info投稿の添付ファイルを読み込めませんでした。');
+          else {
+            const urlMap: Record<string, string> = {};
+            (signedFiles ?? []).forEach((file) => { if (file.path && file.signedUrl) urlMap[file.path] = file.signedUrl; });
+            setInfoFileUrls(urlMap);
+          }
+        }
+      }
+      setInfoLoading(false);
 
       if (teamResult.error) {
         setRequestError('部署の担当依頼件数を取得できませんでした。');
@@ -148,7 +178,15 @@ export function OperationsDashboard({ userName }: { userName: string }) {
           <div><p className="dashboard-mock-eyebrow">FOR EVERYONE</p><h3>Info</h3></div>
           <span className="dashboard-mock-top-five">最新5件</span>
         </div>
-        <p className="dashboard-info-placeholder">全体への周知事項をここに表示します。</p>
+        {infoLoading ? <p className="dashboard-info-placeholder">Infoを読み込んでいます…</p> : infoError ? <p className="dashboard-info-placeholder">{infoError}</p> : infoPosts.length === 0 ? <p className="dashboard-info-placeholder">現在、周知事項はありません。</p> : <div className="dashboard-info-feed">
+          {infoPosts.map((post) => <article className="dashboard-info-feed-item" key={post.id}>
+            <div className="dashboard-info-feed-heading"><strong>{post.title}</strong><time dateTime={post.created_at}>{new Date(post.created_at).toLocaleDateString('ja-JP')}</time></div>
+            <p>{post.content}</p>
+            {post.attachments.length > 0 && <ul>{post.attachments.map((attachment) => <li key={attachment.id}>{infoFileUrls[attachment.storage_path]
+              ? <a href={infoFileUrls[attachment.storage_path]} target="_blank" rel="noopener noreferrer">{attachment.file_name}</a>
+              : <span>{attachment.file_name}</span>}</li>)}</ul>}
+          </article>)}
+        </div>}
       </article>
     </div>
 
