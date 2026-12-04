@@ -23,5 +23,21 @@
 .dashboard-app-links-message { margin: 0; border: 1px solid #395c77; border-radius: 7px; padding: 10px 12px; font-size: 10px; }
 .dashboard-app-links-message.error { border-color: #854b5a; color: #ffc5cc; background: #3a2036; }
 .dashboard-app-links-message.success { border-color: #357568; color: #a9e8d3; background: #133b40; }
+.dashboard-app-links-empty { margin: 0; padding: 20px 18px; color: #9cb2c9; font-size: 11px; }
+.dashboard-app-links-list { display: grid; gap: 10px; padding: 14px 18px; }
+.dashboard-app-link-editor { border: 1px solid #2b4d6e; border-radius: 8px; padding: 12px; background: #0a2340; }
+.dashboard-app-link-editor.is-hidden { opacity: .72; }
+.dashboard-app-link-editor-head { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+.dashboard-app-link-editor-head > strong { min-width: 0; flex: 1; overflow: hidden; color: #e2edf8; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.dashboard-app-link-toggle { display: inline-flex; align-items: center; gap: 6px; color: #c5d6e8; font-size: 10px; cursor: pointer; }
+.dashboard-app-link-toggle input { width: 15px; height: 15px; accent-color: #92d9df; }
+.dashboard-app-link-editor-fields, .dashboard-app-link-create-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dashboard-app-link-editor-fields label, .dashboard-app-link-create-fields label { display: grid; gap: 5px; min-width: 0; color: #a9bdd3; font-size: 9px; }
+.dashboard-app-link-editor-fields input, .dashboard-app-link-create-fields input { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid #385b7b; border-radius: 6px; padding: 8px 9px; color: #e1edf8; background: #091f3b; font: inherit; font-size: 10px; }
+.dashboard-app-link-editor-fields input:focus, .dashboard-app-link-create-fields input:focus { outline: 2px solid #67b9d0; outline-offset: 1px; }
+.dashboard-app-link-editor-fields .dashboard-app-link-url, .dashboard-app-link-create-fields label:last-child { grid-column: 1 / -1; }
+.dashboard-app-link-create-fields { padding: 16px 18px; }
+.dashboard-app-link-create .dashboard-app-links-actions { border-top: 1px solid #244363; }
+@media (max-width: 520px) { .dashboard-app-link-editor-fields, .dashboard-app-link-create-fields { grid-template-columns: 1fr; } .dashboard-app-link-editor-fields .dashboard-app-link-url, .dashboard-app-link-create-fields label:last-child { grid-column: auto; } }
 @media (max-width: 800px) { .dashboard-app-links-fields { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { .dashboard-app-links-field { grid-template-columns: 34px minmax(0, 1fr); } .dashboard-app-links-field input { grid-column: 1/-1; } }

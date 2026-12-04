@@ -20,17 +20,16 @@ type PropertySummaryRecord = {
   monthly_total_amount: number | string;
 };
 
-type AppKey = 'desknet' | 'jinjer' | 'line' | 'bill_one';
-type AppLinkRecord = { app_key: AppKey; target_url: string | null };
+type AppLinkRecord = {
+  app_key: string;
+  title: string;
+  description: string;
+  target_url: string | null;
+  is_visible: boolean;
+  display_order: number;
+};
 type DashboardInfoAttachment = { id: string; file_name: string; storage_path: string; file_size: number };
 type DashboardInfoPost = { id: string; title: string; content: string; created_at: string; attachments: DashboardInfoAttachment[] };
-
-const externalServices = [
-  { key: 'desknet', name: "desknet's NEO", description: '社内ポータル・ワークフロー', mark: 'D', tone: 'blue' },
-  { key: 'jinjer', name: 'ジンジャー', description: '人事・勤怠', mark: 'J', tone: 'orange' },
-  { key: 'line', name: 'LINE', description: '社内連絡', mark: 'L', tone: 'green' },
-  { key: 'bill_one', name: 'Bill One', description: '請求書管理', mark: 'B', tone: 'purple' },
-] as const;
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 });
 const dateLabel = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
@@ -45,7 +44,7 @@ function tokyoDate(date: Date) {
 
 export function OperationsDashboard({ userName }: { userName: string }) {
   const [properties, setProperties] = useState<PropertySummary[]>([]);
-  const [appLinks, setAppLinks] = useState<Partial<Record<AppKey, string | null>>>({});
+  const [appLinks, setAppLinks] = useState<AppLinkRecord[]>([]);
   const [infoPosts, setInfoPosts] = useState<DashboardInfoPost[]>([]);
   const [infoFileUrls, setInfoFileUrls] = useState<Record<string, string>>({});
   const [infoLoading, setInfoLoading] = useState(true);
@@ -70,7 +69,7 @@ export function OperationsDashboard({ userName }: { userName: string }) {
 
       const [summaryResult, linksResult, teamResult, infoResult] = await Promise.all([
         supabase.rpc('rent_roll_dashboard_summary', { p_as_of_date: tokyoDate(new Date()) }),
-        supabase.from('dashboard_external_app_link').select('app_key, target_url'),
+        supabase.from('dashboard_external_app_link').select('app_key, title, description, target_url, is_visible, display_order').eq('is_visible', true).order('display_order', { ascending: true }).order('title', { ascending: true }),
         supabase.rpc('current_account_department_user_ids'),
         supabase.from('dashboard_info_post')
           .select('id, title, content, created_at, attachments:dashboard_info_post_attachment(id, file_name, storage_path, file_size)')
@@ -93,7 +92,7 @@ export function OperationsDashboard({ userName }: { userName: string }) {
       }
 
       if (linksResult.error) setError((current) => current ? `${current} 業務アプリのリンク設定も読み込めませんでした。` : '業務アプリのリンク設定を読み込めませんでした。');
-      else setAppLinks(Object.fromEntries(((linksResult.data ?? []) as AppLinkRecord[]).map((link) => [link.app_key, link.target_url])));
+      else setAppLinks((linksResult.data ?? []) as AppLinkRecord[]);
 
       if (infoResult.error) setInfoError('Info投稿を読み込めませんでした。');
       else {
@@ -196,12 +195,13 @@ export function OperationsDashboard({ userName }: { userName: string }) {
         <div><p className="dashboard-mock-eyebrow">QUICK LINKS</p><h3>業務アプリ</h3></div>
       </div>
       <div className="dashboard-service-grid">
-        {externalServices.map((service) => {
-          const targetUrl = appLinks[service.key];
-          const contents = <><span className={`dashboard-service-mark ${service.tone}`}>{service.mark}</span><span className="dashboard-service-copy"><strong>{service.name}</strong><small>{targetUrl ? service.description : 'リンク先未設定'}</small></span><span className="dashboard-service-open" aria-hidden="true">↗</span></>;
+        {appLinks.map((service, index) => {
+          const targetUrl = service.target_url?.trim();
+          const tone = ['blue', 'orange', 'green', 'purple'][index % 4];
+          const contents = <><span className={`dashboard-service-mark ${tone}`}>{service.title.slice(0, 1).toUpperCase()}</span><span className="dashboard-service-copy"><strong>{service.title}</strong><small>{targetUrl ? service.description : 'リンク先未設定'}</small></span><span className="dashboard-service-open" aria-hidden="true">↗</span></>;
           return targetUrl
-            ? <a className="dashboard-service-link" href={targetUrl} target="_blank" rel="noopener noreferrer" key={service.key}>{contents}</a>
-            : <div className="dashboard-service-link is-unconfigured" key={service.key} aria-label={`${service.name}のリンク先は管理者が設定します`}>{contents}</div>;
+            ? <a className="dashboard-service-link" href={targetUrl} target="_blank" rel="noopener noreferrer" key={service.app_key}>{contents}</a>
+            : <div className="dashboard-service-link is-unconfigured" key={service.app_key} aria-label={`${service.title}のリンク先は管理者が設定します`}>{contents}</div>;
         })}
       </div>
       <p className="dashboard-mock-footnote">リンク先は管理者コンソールで設定します。</p>
