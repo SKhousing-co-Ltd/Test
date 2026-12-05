@@ -31,6 +31,8 @@ const ChangeRequestWorkbenchPage = lazy(() => import('./ChangeRequestWorkbenchPa
 const ChangeRequestWorkbenchPreviewPage = lazy(() => import('./ChangeRequestWorkbenchPreviewPage').then((module) => ({ default: module.ChangeRequestWorkbenchPreviewPage })));
 const ProcurementPage = lazy(() => import('./ProcurementPage').then((module) => ({ default: module.ProcurementPage })));
 const OperationsDashboard = lazy(() => import('./OperationsDashboard').then((module) => ({ default: module.OperationsDashboard })));
+const DashboardAppLinksPage = lazy(() => import('./DashboardAppLinksPage').then((module) => ({ default: module.DashboardAppLinksPage })));
+const DashboardInfoAdminPage = lazy(() => import('./DashboardInfoAdminPage').then((module) => ({ default: module.DashboardInfoAdminPage })));
 const TenantBillingPage = lazy(() => import('./TenantBillingPage').then((module) => ({ default: module.TenantBillingPage })));
 const ParkingPage = lazy(() => import('./ParkingPage').then((module) => ({ default: module.ParkingPage })));
 const ParkingFeeCleanupPage = lazy(() => import('./ParkingFeeCleanupPage').then((module) => ({ default: module.ParkingFeeCleanupPage })));
@@ -214,6 +216,8 @@ function App() {
             <Route path="/admin/parking-fee-cleanup" element={<ParkingFeeCleanupPage role={profile?.role ?? 'user'} />} />
             <Route path="/rent-roll/reconciliation" element={<RentRollReconciliationPage capabilities={contractCapabilitiesForRole(profile?.role ?? 'user')} />} />
             <Route path="/admin/user-feedback" element={<UserFeedbackAdminPage />} />
+            <Route path="/admin/dashboard-app-links" element={<DashboardAppLinksPage />} />
+            <Route path="/admin/dashboard-info" element={<DashboardInfoAdminPage />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to={session ? '/dashboard' : '/login'} replace />} />

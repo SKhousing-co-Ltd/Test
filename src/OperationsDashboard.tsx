@@ -1,152 +1,244 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { supabase } from './lib/supabase';
 
-type DashboardSummary = {
-  generated_at: string;
-  property_count: number;
-  active_unit_count: number;
-  occupied_unit_count: number;
-  active_contract_count: number;
-  expiring_contract_90d_count: number;
-  monthly_contract_income: number;
-  open_change_request_count: number;
-  integration_issue_count: number;
-  stale_sync_count: number;
-  open_order_amount: number;
-  unpaid_amount: number;
-  overdue_payment_count: number;
-  lcc_12m_amount: number;
-  published_scenario_count: number;
-  latest_actual_month: string | null;
+type PropertySummary = {
+  id: string;
+  name: string;
+  shortName: string | null;
+  officeUnits: number;
+  occupiedOfficeUnits: number;
+  monthlyTotal: number;
 };
 
-type DashboardAlert = {
-  alert_id: string;
-  domain: 'integration' | 'procurement' | 'change_request' | 'payment' | 'contract' | 'lcc' | 'financial';
-  severity: 'critical' | 'warning' | 'info';
-  title: string;
-  detail: string;
-  alert_date: string;
-  amount: number | null;
-  route: string;
-  occurred_at: string;
-};
-
-type PropertySnapshot = {
+type PropertySummaryRecord = {
   property_id: string;
-  property_code: number | null;
   property_name: string;
   short_name: string | null;
-  active_unit_count: number;
-  occupied_unit_count: number;
-  occupancy_rate: number;
-  monthly_contract_income: number;
-  open_order_amount: number;
-  unpaid_amount: number;
-  lcc_12m_amount: number;
-  fiscal_ytd_net: number;
+  office_unit_count: number;
+  occupied_office_unit_count: number;
+  monthly_total_amount: number | string;
 };
 
-type CashflowMonth = {
-  accounting_month: string;
-  period_type: 'actual' | 'current' | 'forecast';
-  contract_income: number;
-  scheduled_payment: number;
-  planned_lcc: number;
-  actual_net_cashflow: number;
-  known_net_cashflow: number;
+type AppLinkRecord = {
+  app_key: string;
+  title: string;
+  description: string;
+  target_url: string | null;
+  is_visible: boolean;
+  display_order: number;
 };
+type DashboardInfoAttachment = { id: string; file_name: string; storage_path: string; file_size: number };
+type DashboardInfoPost = { id: string; title: string; content: string; created_at: string; attachments: DashboardInfoAttachment[] };
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 });
-const compactYen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', notation: 'compact', maximumFractionDigits: 1 });
-const dateLabel = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' });
-const monthLabel = new Intl.DateTimeFormat('ja-JP', { year: '2-digit', month: 'numeric' });
-const severityOrder = { critical: 0, warning: 1, info: 2 } as const;
-const domainLabel: Record<DashboardAlert['domain'], string> = {
-  integration: '外部連携', procurement: '発注・請求', change_request: '対応依頼', payment: '支払', contract: '契約', lcc: 'LCC', financial: '収支',
-};
+const dateLabel = new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+
+function tokyoDate(date: Date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
 
 export function OperationsDashboard({ userName }: { userName: string }) {
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [alerts, setAlerts] = useState<DashboardAlert[]>([]);
-  const [properties, setProperties] = useState<PropertySnapshot[]>([]);
-  const [cashflow, setCashflow] = useState<CashflowMonth[]>([]);
-  const [query, setQuery] = useState('');
+  const [properties, setProperties] = useState<PropertySummary[]>([]);
+  const [appLinks, setAppLinks] = useState<AppLinkRecord[]>([]);
+  const [infoPosts, setInfoPosts] = useState<DashboardInfoPost[]>([]);
+  const [infoFileUrls, setInfoFileUrls] = useState<Record<string, string>>({});
+  const [infoLoading, setInfoLoading] = useState(true);
+  const [infoError, setInfoError] = useState('');
+  const [requestCount, setRequestCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [requestLoading, setRequestLoading] = useState(true);
   const [error, setError] = useState('');
+  const [requestError, setRequestError] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
     const load = async () => {
-      if (!supabase) return;
-      setLoading(true);
-      setError('');
-      await supabase.rpc('sync_guarantee_code_switch_requests');
-      const [summaryResult, alertResult, propertyResult, cashflowResult] = await Promise.all([
-        supabase.from('operations_dashboard_summary').select('*').single(),
-        supabase.from('operations_dashboard_alert').select('*'),
-        supabase.from('operations_property_snapshot').select('*'),
-        supabase.from('operations_cashflow_monthly').select('*').order('accounting_month'),
+      if (!supabase) {
+        setError('データベースに接続できません。');
+        setRequestError('データベースに接続できません。');
+        setLoading(false);
+        setRequestLoading(false);
+        setInfoLoading(false);
+        return;
+      }
+
+      const [summaryResult, linksResult, teamResult, infoResult] = await Promise.all([
+        supabase.rpc('rent_roll_dashboard_summary', { p_as_of_date: tokyoDate(new Date()) }),
+        supabase.from('dashboard_external_app_link').select('app_key, title, description, target_url, is_visible, display_order').eq('is_visible', true).order('display_order', { ascending: true }).order('title', { ascending: true }),
+        supabase.rpc('current_account_department_user_ids'),
+        supabase.from('dashboard_info_post')
+          .select('id, title, content, created_at, attachments:dashboard_info_post_attachment(id, file_name, storage_path, file_size)')
+          .eq('is_visible', true)
+          .order('created_at', { ascending: false })
+          .limit(5),
       ]);
-      const firstError = [summaryResult, alertResult, propertyResult, cashflowResult].find((result) => result.error)?.error;
-      if (firstError) setError(`運用データを読み込めませんでした: ${firstError.message}`);
-      setSummary(summaryResult.data as DashboardSummary | null);
-      setAlerts([...((alertResult.data ?? []) as DashboardAlert[])].sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity] || a.alert_date.localeCompare(b.alert_date)));
-      setProperties([...((propertyResult.data ?? []) as PropertySnapshot[])].sort((a, b) => a.occupancy_rate - b.occupancy_rate || a.property_name.localeCompare(b.property_name, 'ja')));
-      setCashflow((cashflowResult.data ?? []) as CashflowMonth[]);
+      if (cancelled) return;
+      if (summaryResult.error) {
+        setError('レントロールを読み込めませんでした。');
+      } else {
+        setProperties(((summaryResult.data ?? []) as PropertySummaryRecord[]).map((property) => ({
+          id: property.property_id,
+          name: property.property_name,
+          shortName: property.short_name,
+          officeUnits: Number(property.office_unit_count),
+          occupiedOfficeUnits: Number(property.occupied_office_unit_count),
+          monthlyTotal: Number(property.monthly_total_amount),
+        })));
+      }
+
+      if (linksResult.error) setError((current) => current ? `${current} 業務アプリのリンク設定も読み込めませんでした。` : '業務アプリのリンク設定を読み込めませんでした。');
+      else setAppLinks((linksResult.data ?? []) as AppLinkRecord[]);
+
+      if (infoResult.error) setInfoError('Info投稿を読み込めませんでした。');
+      else {
+        const posts = (infoResult.data ?? []) as DashboardInfoPost[];
+        setInfoPosts(posts);
+        const paths = [...new Set(posts.flatMap((post) => post.attachments.map((attachment) => attachment.storage_path)))];
+        if (paths.length) {
+          const { data: signedFiles, error: signedError } = await supabase.storage.from('dashboard-info-files').createSignedUrls(paths, 3600);
+          if (cancelled) return;
+          if (signedError) setInfoError('Info投稿の添付ファイルを読み込めませんでした。');
+          else {
+            const urlMap: Record<string, string> = {};
+            (signedFiles ?? []).forEach((file) => { if (file.path && file.signedUrl) urlMap[file.path] = file.signedUrl; });
+            setInfoFileUrls(urlMap);
+          }
+        }
+      }
+      setInfoLoading(false);
+
+      if (teamResult.error) {
+        setRequestError('部署の担当依頼件数を取得できませんでした。');
+      } else {
+        const assigneeIds = [...new Set(((teamResult.data ?? []) as Array<{ assignee_user_id: string }>).map((row) => row.assignee_user_id).filter(Boolean))];
+        if (!assigneeIds.length) {
+          setRequestCount(0);
+        } else {
+          const statuses = ['open', 'in_review', 'on_hold'];
+          const otherRequests = supabase.from('change_request')
+            .select('change_request_id', { count: 'exact', head: true })
+            .in('status', statuses)
+            .neq('source_type', 'desknets')
+            .in('assigned_to', assigneeIds);
+          const approvedAppSuiteRequests = supabase.from('change_request')
+            .select('change_request_id, source_record:appsuite_record!source_appsuite_record_id!inner(appsuite_record_id)', { count: 'exact', head: true })
+            .in('status', statuses)
+            .eq('source_type', 'desknets')
+            .eq('source_record.president_approval_status', '社長決裁済')
+            .not('source_record.ringi_number', 'is', null)
+            .neq('source_record.ringi_number', '')
+            .in('assigned_to', assigneeIds);
+          const [otherResult, appSuiteResult] = await Promise.all([otherRequests, approvedAppSuiteRequests]);
+          if (cancelled) return;
+          if (otherResult.error || appSuiteResult.error) setRequestError('部署の対応依頼件数を取得できませんでした。');
+          else setRequestCount((otherResult.count ?? 0) + (appSuiteResult.count ?? 0));
+        }
+      }
       setLoading(false);
+      setRequestLoading(false);
     };
     void load();
+    return () => { cancelled = true; };
   }, []);
 
-  const normalizedQuery = query.trim().toLocaleLowerCase('ja-JP');
-  const filteredProperties = useMemo(() => properties.filter((property) => !normalizedQuery
-    || [property.property_name, property.short_name ?? '', String(property.property_code ?? '')]
-      .some((value) => value.toLocaleLowerCase('ja-JP').includes(normalizedQuery))), [properties, normalizedQuery]);
+  const totalOfficeUnits = properties.reduce((total, property) => total + property.officeUnits, 0);
+  const occupiedOfficeUnits = properties.reduce((total, property) => total + property.occupiedOfficeUnits, 0);
+  const monthlyTotal = properties.reduce((total, property) => total + property.monthlyTotal, 0);
+  const totalOccupancy = totalOfficeUnits ? Math.round((occupiedOfficeUnits / totalOfficeUnits) * 1000) / 10 : 0;
 
-  const occupancyRate = summary?.active_unit_count
-    ? Math.round((summary.occupied_unit_count / summary.active_unit_count) * 1000) / 10
-    : 0;
-  const attentionCount = (summary?.open_change_request_count ?? 0) + (summary?.integration_issue_count ?? 0);
-  const committedOutflow = (summary?.open_order_amount ?? 0) + (summary?.unpaid_amount ?? 0) + (summary?.lcc_12m_amount ?? 0);
-
-  return <section className="operations-dashboard">
-    <header className="welcome-row operations-welcome"><div><p className="section-kicker">{dateLabel.format(new Date())}</p><h2>{userName}さん、本日の運用状況です</h2><p>契約・レントロール・発注支払・LCC・外部連携を、データベースの最新状態から集計しています。</p></div><NavLink className="primary-button" to="/change-requests">対応依頼を確認 <span>→</span></NavLink></header>
+  return <section className="operations-dashboard dashboard-mock">
+    <header className="dashboard-mock-welcome">
+      <div>
+        <p className="dashboard-mock-date">{dateLabel.format(new Date())}</p>
+        <h2>{userName}さん、お疲れさまです</h2>
+        <p>今日の業務と、全体のお知らせを確認できます。</p>
+      </div>
+    </header>
     {error && <p className="notice">{error}</p>}
-    <section className="metric-grid operations-metrics">
-      <DashboardMetric label="月額契約収入" value={summary ? yen.format(Number(summary.monthly_contract_income)) : '—'} detail={`${summary?.active_contract_count ?? 0}件の有効契約`} icon="¥" tone="blue" loading={loading} />
-      <DashboardMetric label="区画稼働率" value={summary ? `${occupancyRate}%` : '—'} detail={`${summary?.occupied_unit_count ?? 0} / ${summary?.active_unit_count ?? 0}区画`} icon="▦" tone="green" loading={loading} />
-      <DashboardMetric label="要対応" value={summary ? `${attentionCount.toLocaleString('ja-JP')}件` : '—'} detail={`対応依頼 ${summary?.open_change_request_count ?? 0}・外部連携 ${summary?.integration_issue_count ?? 0}`} icon="!" tone="red" loading={loading} />
-      <DashboardMetric label="確定・計画支出" value={summary ? yen.format(committedOutflow) : '—'} detail={`支払超過 ${summary?.overdue_payment_count ?? 0}件・LCC ${yen.format(Number(summary?.lcc_12m_amount ?? 0))}`} icon="◷" tone="orange" loading={loading} />
-    </section>
+    {requestError && <p className="notice">{requestError}</p>}
 
-    <section className="operations-main-grid">
-      <article className="panel operations-alert-panel"><div className="panel-title"><div><h3>優先アラート</h3><p>期限・照合・同期・計画整備の問題を横断表示</p></div><span className="operations-count">{alerts.length}件</span></div>
-        <div className="operations-alert-list">{loading && <p className="operations-empty">読み込み中…</p>}{!loading && alerts.slice(0, 10).map((alert) => <NavLink className="operations-alert" to={alert.route} key={alert.alert_id}><span className={`alert-severity ${alert.severity}`}>{alert.severity === 'critical' ? '重要' : alert.severity === 'warning' ? '確認' : '情報'}</span><div><small>{domainLabel[alert.domain]}｜{alert.alert_date}</small><strong>{alert.title}</strong><p>{alert.detail}</p></div>{alert.amount != null && <b>{yen.format(Number(alert.amount))}</b>}<i>›</i></NavLink>)}{!loading && alerts.length === 0 && <p className="operations-empty">現在、優先アラートはありません。</p>}</div>
+    <div className="dashboard-mock-top-grid">
+      <article className="dashboard-mock-card dashboard-task-card">
+        <div className="dashboard-mock-card-heading">
+          <div className="dashboard-mock-heading-icon task-icon">✓</div>
+          <div><p className="dashboard-mock-eyebrow">YOUR TEAM</p><h3>部署の対応依頼</h3></div>
+          <span className="dashboard-task-count">{requestLoading ? '…' : requestCount ?? '—'}<small>件</small></span>
+        </div>
+        <p className="dashboard-mock-description">部署に割り当てられた未完了の依頼件数を表示します。</p>
+        <NavLink className="dashboard-mock-action" to="/change-requests">対応依頼を開く <span>→</span></NavLink>
       </article>
-      <article className="panel readiness-panel"><div className="panel-title"><div><h3>データ整備状況</h3><p>分析・予測に必要なデータの充足状況</p></div></div><div className="readiness-list">
-        <Readiness label="AppSuite定期同期" ready={(summary?.stale_sync_count ?? 1) === 0} value={(summary?.stale_sync_count ?? 0) === 0 ? '正常' : `${summary?.stale_sync_count}アプリ停止`} route="/appsuite-sync" />
-        <Readiness label="月次収支実績" ready={Boolean(summary?.latest_actual_month)} value={summary?.latest_actual_month ? `${summary.latest_actual_month.slice(0, 7)}まで` : '未取込'} route="/financial" />
-        <Readiness label="公開済み収支シナリオ" ready={(summary?.published_scenario_count ?? 0) > 0} value={`${summary?.published_scenario_count ?? 0}件`} route="/financial" />
-        <Readiness label="12か月LCC" ready={(summary?.lcc_12m_amount ?? 0) > 0} value={yen.format(Number(summary?.lcc_12m_amount ?? 0))} route="/financial" />
-        <Readiness label="契約終了90日以内" ready={(summary?.expiring_contract_90d_count ?? 0) === 0} value={`${summary?.expiring_contract_90d_count ?? 0}件`} route="/contracts" />
-      </div></article>
-      <CashflowChart months={cashflow} loading={loading} />
-    </section>
 
-    <section className="panel property-snapshot-panel"><div className="panel-title"><div><h3>物件別スナップショット</h3><p>稼働・契約収入・発注・支払・LCC・年度実績を物件単位で比較</p></div><label className="operations-property-search">物件検索<input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="物件名・コード" /></label></div><div className="table-wrap"><table className="operations-property-table"><thead><tr><th>物件</th><th>稼働区画</th><th>稼働率</th><th>月額契約収入</th><th>発注残</th><th>未払</th><th>12か月LCC</th><th>年度実績収支</th></tr></thead><tbody>{filteredProperties.map((property) => <tr key={property.property_id}><td><strong>{property.short_name || property.property_name}</strong><small>{property.property_code ?? 'コードなし'}</small></td><td className="numeric">{property.occupied_unit_count} / {property.active_unit_count}</td><td><span className={`occupancy-badge ${property.occupancy_rate < 80 ? 'low' : ''}`}>{property.occupancy_rate}%</span></td><td className="numeric">{yen.format(Number(property.monthly_contract_income))}</td><td className="numeric">{yen.format(Number(property.open_order_amount))}</td><td className="numeric">{yen.format(Number(property.unpaid_amount))}</td><td className="numeric">{yen.format(Number(property.lcc_12m_amount))}</td><td className="numeric">{yen.format(Number(property.fiscal_ytd_net))}</td></tr>)}{!loading && filteredProperties.length === 0 && <tr><td colSpan={8} className="operations-empty">条件に一致する物件はありません。</td></tr>}</tbody></table></div></section>
+      <article className="dashboard-mock-card dashboard-announcements-card">
+        <div className="dashboard-mock-section-heading">
+          <div><p className="dashboard-mock-eyebrow">FOR EVERYONE</p><h3>Info</h3></div>
+          <span className="dashboard-mock-top-five">最新5件</span>
+        </div>
+        {infoLoading ? <p className="dashboard-info-placeholder">Infoを読み込んでいます…</p> : infoError ? <p className="dashboard-info-placeholder">{infoError}</p> : infoPosts.length === 0 ? <p className="dashboard-info-placeholder">現在、周知事項はありません。</p> : <div className="dashboard-info-feed">
+          {infoPosts.map((post) => <article className="dashboard-info-feed-item" key={post.id}>
+            <div className="dashboard-info-feed-heading"><strong>{post.title}</strong><time dateTime={post.created_at}>{new Date(post.created_at).toLocaleDateString('ja-JP')}</time></div>
+            <p>{post.content}</p>
+            {post.attachments.length > 0 && <ul>{post.attachments.map((attachment) => <li key={attachment.id}>{infoFileUrls[attachment.storage_path]
+              ? <a href={infoFileUrls[attachment.storage_path]} target="_blank" rel="noopener noreferrer">{attachment.file_name}</a>
+              : <span>{attachment.file_name}</span>}</li>)}</ul>}
+          </article>)}
+        </div>}
+      </article>
+    </div>
+
+    <article className="dashboard-mock-card dashboard-links-card">
+      <div className="dashboard-mock-section-heading">
+        <div><p className="dashboard-mock-eyebrow">QUICK LINKS</p><h3>業務アプリ</h3></div>
+      </div>
+      <div className="dashboard-service-grid">
+        {appLinks.map((service, index) => {
+          const targetUrl = service.target_url?.trim();
+          const tone = ['blue', 'orange', 'green', 'purple'][index % 4];
+          const contents = <><span className={`dashboard-service-mark ${tone}`}>{service.title.slice(0, 1).toUpperCase()}</span><span className="dashboard-service-copy"><strong>{service.title}</strong><small>{targetUrl ? service.description : 'リンク先未設定'}</small></span><span className="dashboard-service-open" aria-hidden="true">↗</span></>;
+          return targetUrl
+            ? <a className="dashboard-service-link" href={targetUrl} target="_blank" rel="noopener noreferrer" key={service.app_key}>{contents}</a>
+            : <div className="dashboard-service-link is-unconfigured" key={service.app_key} aria-label={`${service.title}のリンク先は管理者が設定します`}>{contents}</div>;
+        })}
+      </div>
+      <p className="dashboard-mock-footnote">リンク先は管理者コンソールで設定します。</p>
+    </article>
+
+    <article className="dashboard-mock-card dashboard-rent-roll-card">
+      <div className="dashboard-mock-section-heading dashboard-rent-roll-heading">
+        <div><p className="dashboard-mock-eyebrow">RENT ROLL</p><h3>レントロールのサマリ</h3><p className="dashboard-mock-description">事務所区画のみ。月額総計は賃料・共益費・駐車場代・その他月額分を含みます。</p></div>
+        <NavLink className="dashboard-mock-text-link" to="/rent-roll">レントロールを見る <span>→</span></NavLink>
+      </div>
+      <div className="dashboard-rent-roll-table-wrap">
+        <table className="dashboard-rent-roll-table">
+          <thead><tr><th>ビル</th><th>事務所稼働率</th><th>入居区画</th><th>月額総計</th></tr></thead>
+          <tbody>
+            <tr className="dashboard-rent-roll-total">
+              <th scope="row">全体</th>
+              <td><div className="dashboard-occupancy-cell"><span className="dashboard-occupancy-track"><i style={{ width: `${totalOccupancy}%` }} /></span><strong>{totalOccupancy}%</strong></div></td>
+              <td>{occupiedOfficeUnits}<span className="dashboard-unit-total"> / {totalOfficeUnits}区画</span></td>
+              <td className="dashboard-yen-cell">{yen.format(monthlyTotal)}</td>
+            </tr>
+            {loading && <tr><td colSpan={4} className="dashboard-rent-roll-empty">レントロールを読み込んでいます…</td></tr>}
+            {!loading && properties.map((property) => {
+              const occupancy = property.officeUnits
+                ? Math.round((property.occupiedOfficeUnits / property.officeUnits) * 1000) / 10
+                : null;
+              return <tr key={property.id}>
+                <th scope="row">{property.shortName || property.name}</th>
+                <td><div className="dashboard-occupancy-cell"><span className="dashboard-occupancy-track"><i style={{ width: `${occupancy ?? 0}%` }} /></span><strong>{occupancy == null ? '—' : `${occupancy}%`}</strong></div></td>
+                <td>{property.occupiedOfficeUnits}<span className="dashboard-unit-total"> / {property.officeUnits}区画</span></td>
+                <td className="dashboard-yen-cell">{yen.format(property.monthlyTotal)}</td>
+              </tr>;
+            })}
+            {!loading && !properties.length && <tr><td colSpan={4} className="dashboard-rent-roll-empty">表示対象のビルがありません。</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <p className="dashboard-mock-footnote">稼働率 ＝ 入居中・退去予定の事務所区画 ÷ 事務所区画数</p>
+    </article>
   </section>;
-}
-
-function DashboardMetric({ label, value, detail, icon, tone, loading }: { label: string; value: string; detail: string; icon: string; tone: string; loading: boolean }) {
-  return <article className="metric-card"><div><p>{label}</p><strong>{loading ? '…' : value}</strong><span className={tone === 'red' ? 'negative' : ''}>{detail}</span></div><i className={`metric-icon ${tone}`}>{icon}</i></article>;
-}
-
-function Readiness({ label, ready, value, route }: { label: string; ready: boolean; value: string; route: string }) {
-  return <NavLink to={route}><span className={`readiness-mark ${ready ? 'ready' : 'missing'}`}>{ready ? '✓' : '!'}</span><div><strong>{label}</strong><small>{value}</small></div><i>›</i></NavLink>;
-}
-
-function CashflowChart({ months, loading }: { months: CashflowMonth[]; loading: boolean }) {
-  const maxAbsolute = Math.max(...months.map((month) => Math.abs(Number(month.known_net_cashflow))), 1);
-  return <article className="panel cashflow-panel"><div className="panel-title"><div><h3>月別の既知資金見通し</h3><p>過去実績／契約収入 − 支払予定 − LCC計画</p></div><NavLink to="/financial">詳細を見る</NavLink></div>{loading ? <p className="operations-empty">読み込み中…</p> : <div className="cashflow-chart" role="img" aria-label="月別の既知資金見通しグラフ">{months.map((month) => { const value = Number(month.known_net_cashflow); const height = value === 0 ? 2 : Math.max(Math.abs(value) / maxAbsolute * 100, 5); return <div className={`cashflow-column ${month.period_type}`} key={month.accounting_month} title={`${month.accounting_month}: ${yen.format(value)}`}><span>{compactYen.format(value)}</span><div className="cashflow-track"><i className={value < 0 ? 'negative' : ''} style={{ height: `${height}%` }} /></div><small>{monthLabel.format(new Date(`${month.accounting_month}T00:00:00+09:00`))}</small></div>; })}</div>}</article>;
 }

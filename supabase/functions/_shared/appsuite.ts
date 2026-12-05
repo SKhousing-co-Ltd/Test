@@ -13,7 +13,7 @@ export type AppsuiteRecord = {
   raw_payload: Record<string, unknown>;
 };
 
-type StoredAppsuiteRecord = { data_id: string; revision: string | null; raw_payload: unknown; is_present: boolean; ringi_number: string | null; president_approval_status?: string | null; president_approval_fetched_at?: string | null };
+type StoredAppsuiteRecord = { data_id: string; revision: string | null; raw_payload: unknown; is_present: boolean; ringi_number: string | null; property_name?: string | null; tenant_name?: string | null; president_approval_status?: string | null; president_approval_fetched_at?: string | null };
 
 export function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -48,7 +48,7 @@ export async function fetchStoredAppsuiteRecords(admin: ReturnType<typeof adminC
   const records: StoredAppsuiteRecord[] = [];
   for (let offset = 0; ; offset += 1000) {
     const { data, error } = await admin.from('appsuite_record')
-      .select('data_id, revision, raw_payload, is_present, ringi_number, president_approval_status, president_approval_fetched_at')
+      .select('data_id, revision, raw_payload, is_present, ringi_number, property_name, tenant_name, president_approval_status, president_approval_fetched_at')
       .eq('app_id', appId).order('data_id').range(offset, offset + 999);
     if (error) throw error;
     records.push(...(data ?? []));
@@ -118,10 +118,42 @@ export async function fetchRecords(appId: string): Promise<AppsuiteRecord[]> {
       const requirement = value(payload, '申請の要件');
       const dataId = value(payload, 'データID');
       if (!dataId) continue;
-      results.push({ app_id: appId, data_id: dataId, revision: value(payload, 'revision'), workflow_type: workflowType(requirement, appId), approval_status: value(payload, '決裁状況'), president_approval_status: value(payload, '社長決裁'), president_approval_fetched_at: null, property_name: value(payload, '物件名') ?? value(payload, '建物名称'), tenant_name: value(payload, 'テナント名') ?? value(payload, '契約者名') ?? value(payload, '会社名'), source_created_at: value(payload, '登録日時'), source_updated_at: value(payload, '更新日時'), ringi_number: value(payload, '稟議番号'), raw_payload: payload });
+      results.push({ app_id: appId, data_id: dataId, revision: value(payload, 'revision'), workflow_type: workflowType(requirement, appId), approval_status: value(payload, '決裁状況'), president_approval_status: value(payload, '社長決裁'), president_approval_fetched_at: null, property_name: value(payload, '物件名') ?? value(payload, '建物名称'), tenant_name: value(payload, 'テナント名') ?? value(payload, '契約者名') ?? value(payload, '契約者') ?? value(payload, '会社名'), source_created_at: value(payload, '登録日時'), source_updated_at: value(payload, '更新日時'), ringi_number: value(payload, '稟議番号'), raw_payload: payload });
     }
   }
   return results;
+}
+
+// NRR forms often omit the property name and leave 物件コード empty. Use the
+// room number only when it identifies exactly one active residential unit.
+export async function resolveNrrPropertyFromRoom(admin: ReturnType<typeof adminClient>, records: AppsuiteRecord[]) {
+  const unresolved = records.filter((record) => /^SKH?-NRR-/i.test(record.ringi_number ?? '') && !record.property_name && value(record.raw_payload, '号室'));
+  const roomNumbers = [...new Set(unresolved.map((record) => value(record.raw_payload, '号室')!))];
+  if (!roomNumbers.length) return records;
+
+  const units: Array<{ property_id: string; unit_code: string }> = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await admin.from('unit_master').select('property_id, unit_code')
+      .eq('is_active', true).eq('unit_type', 'residential').in('unit_code', roomNumbers).order('unit_id').range(from, from + 999);
+    if (error) throw error;
+    units.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  const propertyIds = [...new Set(units.map((unit) => unit.property_id))];
+  const propertyNames = new Map<string, string>();
+  for (let offset = 0; offset < propertyIds.length; offset += 500) {
+    const { data, error } = await admin.from('asset_master').select('asset_id, asset_name').in('asset_id', propertyIds.slice(offset, offset + 500));
+    if (error) throw error;
+    for (const property of data ?? []) propertyNames.set(property.asset_id, property.asset_name);
+  }
+
+  for (const record of unresolved) {
+    const room = value(record.raw_payload, '号室');
+    const matches = units.filter((unit) => unit.unit_code === room);
+    const propertyIdsForRoom = [...new Set(matches.map((unit) => unit.property_id))];
+    if (matches.length === 1 && propertyIdsForRoom.length === 1) record.property_name = propertyNames.get(propertyIdsForRoom[0]) ?? null;
+  }
+  return records;
 }
 
 async function fetchApprovalDetails(appId: string, dataId: string) {
@@ -173,8 +205,10 @@ export async function enrichRingiNumbers(records: AppsuiteRecord[], existing: Ma
   return enriched;
 }
 
-export function changed(source: AppsuiteRecord, stored?: { revision: string | null; raw_payload: unknown; is_present: boolean }) {
+export function changed(source: AppsuiteRecord, stored?: { revision: string | null; raw_payload: unknown; is_present: boolean; property_name?: string | null; tenant_name?: string | null }) {
   return !stored || !stored.is_present || source.revision !== stored.revision ||
+    (stored.property_name !== undefined && source.property_name !== stored.property_name) ||
+    (stored.tenant_name !== undefined && source.tenant_name !== stored.tenant_name) ||
     JSON.stringify(sortJsonKeys(source.raw_payload)) !== JSON.stringify(sortJsonKeys(stored.raw_payload));
 }
 
