@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Encoding from 'encoding-japanese';
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
@@ -15,7 +15,7 @@ const invoiceColumns = new Set([0, 1, 2, 4, 5, 6, 7]);
 const calculatedColumns = new Set([0, 5, 6, 7, 19]);
 const blankSheet = (): InvoiceSheet => ({ rows: [], duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
 
-export function SpotInvoicePanel({ propertyId, propertyName, period }: { propertyId: string; propertyName: string; period: BillingPeriod }) {
+export function SpotInvoicePanel({ propertyId, propertyName, period, modeButtons }: { propertyId: string; propertyName: string; period: BillingPeriod; modeButtons: ReactNode }) {
   const calendarYear = period.fiscalYear + (period.month <= 3 ? 1 : 0);
   const issueMonth = monthStart(calendarYear, period.month);
   const [sheet, setSheet] = useState<InvoiceSheet | null>(null);
@@ -125,7 +125,7 @@ export function SpotInvoicePanel({ propertyId, propertyName, period }: { propert
     return <input value={value} readOnly={calculatedColumns.has(column)} disabled={issued} onChange={(event) => onChange(event.target.value)} aria-label={`${csvHeaders[column]} ${spot.id} ${rowIndex + 1}`} />;
   };
 
-  return <section className="invoice-creation-page spot-monthly-layout"><header className="invoice-creation-heading"><div><p className="section-kicker">SPOT INVOICE CSV</p><h3>請求書作成</h3><p>{propertyName}・{calendarYear}年{period.month}月 スポット発行</p></div><div className="spot-invoice-create"><button type="button" className="primary-button" disabled={!dirty || busy} onClick={() => void persist(spots)}>保存</button></div></header>
+  return <section className="invoice-creation-page spot-monthly-layout"><header className="invoice-creation-heading"><div className="invoice-heading-title"><h3>請求書作成</h3>{modeButtons}</div><div className="spot-invoice-create"><button type="button" className="primary-button" disabled={!dirty || busy} onClick={() => void persist(spots)}>保存</button></div></header>
     {error && <p className="invoice-creation-notice invoice-creation-error">{error}</p>}{notice && <p className="invoice-creation-notice">{notice}</p>}
     <div className="invoice-creation-table-wrap invoice-csv-table-wrap"><table className="invoice-csv-table spot-invoice-table"><thead><tr className="invoice-total-row"><th>{spots.length ? '表示中合計' : ''}</th>{columns.slice(1).map((column) => <th key={`total-${column}`}>{column === 5 ? totals.subtotal.toLocaleString('ja-JP') : column === 6 ? totals.tax.toLocaleString('ja-JP') : column === 7 ? totals.total.toLocaleString('ja-JP') : ''}</th>)}<th /></tr><tr>{columns.map((column) => <th key={column}>{csvHeaders[column]}</th>)}<th>発行状態</th></tr></thead><tbody>
       {loading ? <tr><td colSpan={columns.length + 1} className="invoice-creation-empty">読み込み中…</td></tr> : !spots.length ? <tr><td colSpan={columns.length + 1} className="invoice-creation-empty">スポット請求書はありません。</td></tr> : spots.flatMap((spot) => spot.rows.map((row, rowIndex) => <tr key={row.id} className={`${rowIndex === 0 ? 'invoice-start-row' : 'invoice-continuation-row'} ${spot.state === 'issued' ? 'invoice-issued-row' : ''}`}>{columns.map((column) => <td key={`${row.id}:${column}`}>{invoiceColumns.has(column) && rowIndex > 0 ? null : cell(spot, row, rowIndex, column)}</td>)}{rowIndex === 0 && <td className="invoice-status-cell" rowSpan={spot.rows.length}><div className="invoice-issue-state"><label>計上月<input type="month" value={spot.postingMonth.slice(0, 7)} disabled={busy || dirty} onChange={(event) => void changePosting(spot, event.target.value)} /></label><span>{spot.state === 'issued' ? '請求済み' : spot.state === 'reissuing' ? '再発行編集中' : '下書き'}</span>{spot.state === 'issued' ? <button type="button" disabled={busy || dirty} onClick={() => void startReissue(spot)}>再発行</button> : <><button type="button" disabled={busy} onClick={() => addLine(spot.id)}>行を追加</button><button type="button" disabled={busy || dirty} onClick={() => void exportCsv(spot)}>CSVを出力</button></>}</div></td>}</tr>))}

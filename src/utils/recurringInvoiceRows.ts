@@ -1,4 +1,5 @@
 import { recalcInvoices, type InvoiceRow, type InvoiceSheet } from './invoiceSheet.ts';
+import { manualPeriodText } from './manualInvoicePeriod.ts';
 
 // 新しい月から順に渡された保存済みシートから、繰り返し明細の最新内容を引き継ぐ。
 export function mergeRecurringInvoiceRows(sheet: InvoiceSheet, earlierSheets: InvoiceSheet[], targetMonth: string): InvoiceSheet {
@@ -15,6 +16,10 @@ export function mergeRecurringInvoiceRows(sheet: InvoiceSheet, earlierSheets: In
     if (sheet.invoiceStatuses?.[target.invoiceKey]?.state === 'issued') continue;
     const values = [...source.values];
     for (let column = 0; column <= 9; column += 1) values[column] = '';
+    if (source.manualPeriodOffset !== undefined) {
+      const [year, month] = targetMonth.split('-').map(Number);
+      values[10] = manualPeriodText(year, month, source.manualPeriodOffset);
+    }
     const row: InvoiceRow = { ...source, id: `${target.invoiceKey}:manual:${source.recurring.id}`, invoiceKey: target.invoiceKey, tenantId: target.tenantId, tenantName: target.tenantName, floor: target.floor, values };
     const insertAfter = rows.reduce((found, item, index) => item.invoiceKey === target.invoiceKey ? index : found, -1);
     rows.splice(insertAfter + 1, 0, row);

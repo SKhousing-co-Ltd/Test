@@ -10,7 +10,6 @@ import './RevenuePostingPanel.css';
 
 type Candidate = PostingSource & { label: string };
 type Confirmed = { id: string; source_kind: string; source_key: string; billing_month: string; confirmed_at: string; version: number; released_at: string | null; invoice_snapshot: { label?: string } | null };
-type Batch = { id: string; created_at: string };
 type ContractPeriod = Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'>;
 type RentRollContract = { tenant_id: string | null; lease_contract_id: string | null };
 const keyOf = (source: { sourceKind: string; sourceKey: string }) => `${source.sourceKind}:${source.sourceKey}`;
@@ -34,7 +33,6 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
   const [confirmed, setConfirmed] = useState<Confirmed[]>([]);
   const [accounts, setAccounts] = useState<RevenueAccount[]>([]);
   const [dueEntries, setDueEntries] = useState<JournalEntry[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
   const [zeroConfirmed, setZeroConfirmed] = useState(false);
   const [zeroEligible, setZeroEligible] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -48,20 +46,19 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
     try {
       const previousMonthEnd = new Date(Date.UTC(year, period.month - 1, 0)).toISOString().slice(0, 10);
       const nextMonthEnd = new Date(Date.UTC(year, period.month + 1, 0)).toISOString().slice(0, 10);
-      const [saved, allSheets, asset, types, sources, dueResult, batchResult, currentContracts, previousContracts, nextContracts, zeroResult] = await Promise.all([
+      const [saved, allSheets, asset, types, sources, dueResult, currentContracts, previousContracts, nextContracts, zeroResult] = await Promise.all([
         loadSavedInvoiceSheet(client, propertyId, year, period.month),
         client.from('tenant_invoice_sheet').select('sheet,billing_month').eq('asset_id', propertyId).order('billing_month', { ascending: false }),
         client.from('asset_master').select('asset_code').eq('asset_id', propertyId).single(),
         client.from('billing_charge_type').select('charge_type_name,is_fixed_charge,revenue_account_code,revenue_subaccount_code').eq('is_active', true),
         client.from('revenue_posting_source').select('id,source_kind,source_key,billing_month,confirmed_at,version,released_at,invoice_snapshot').eq('asset_id', propertyId).eq('billing_month', billingMonth).order('confirmed_at', { ascending: false }),
         client.rpc('list_due_revenue_posting_entries', { p_asset_id: propertyId, p_billing_month: billingMonth }),
-        client.from('revenue_posting_batch').select('id,created_at').eq('asset_id', propertyId).eq('billing_month', billingMonth).order('created_at', { ascending: false }).limit(20),
         client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: billingMonth }),
         client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: previousMonthEnd }),
         client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: nextMonthEnd }),
         client.from('tenant_zero_amount_statement_confirmation').select('asset_id').eq('asset_id', propertyId).eq('billing_month', billingMonth).maybeSingle(),
       ]);
-      if (allSheets.error || asset.error || types.error || sources.error || dueResult.error || batchResult.error || currentContracts.error || previousContracts.error || nextContracts.error || zeroResult.error) throw new Error(allSheets.error?.message ?? asset.error?.message ?? types.error?.message ?? sources.error?.message ?? dueResult.error?.message ?? batchResult.error?.message ?? currentContracts.error?.message ?? previousContracts.error?.message ?? nextContracts.error?.message ?? zeroResult.error?.message ?? '読み込みに失敗しました。');
+      if (allSheets.error || asset.error || types.error || sources.error || dueResult.error || currentContracts.error || previousContracts.error || nextContracts.error || zeroResult.error) throw new Error(allSheets.error?.message ?? asset.error?.message ?? types.error?.message ?? sources.error?.message ?? dueResult.error?.message ?? currentContracts.error?.message ?? previousContracts.error?.message ?? nextContracts.error?.message ?? zeroResult.error?.message ?? '読み込みに失敗しました。');
       setZeroConfirmed(Boolean(zeroResult.data));
       const contractIdsByTenant = new Map<string, Set<string>>();
       const currentContractRows = (currentContracts.data ?? []) as RentRollContract[];
@@ -111,7 +108,6 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
       setConfirmed((sources.data ?? []) as Confirmed[]);
       setAccounts((types.data ?? []) as RevenueAccount[]);
       setDueEntries(due);
-      setBatches((batchResult.data ?? []) as Batch[]);
     } catch (reason) { setError(reason instanceof Error ? reason.message : '売上計上データを読み込めませんでした。'); }
     finally { setLoading(false); }
   };
@@ -177,21 +173,6 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
     } catch (reason) { setError(errorMessage(reason, '0円の請求明細を確定できませんでした。')); }
     finally { setBusy(false); }
   };
-  const redownload = async (batch: Batch) => {
-    if (!supabase || busy || !window.confirm('この請求明細は出力済みです。再度CSVを出力しますか？ 会計側で前回の取込を確認し、出力後は再連携してください。重複取込にご注意ください。')) return;
-    setBusy(true); setError('');
-    const { data, error: rowsError } = await supabase.from('revenue_posting_entry').select('csv_cells,sort_order,source:revenue_posting_source!inner(billing_month,source_key)').eq('exported_batch_id', batch.id);
-    if (rowsError) setError(rowsError.message);
-    else if (!data?.length) setError('この出力履歴に仕訳行がありません。');
-    else try {
-      const sorted = (data as unknown as Array<{ csv_cells: string[]; sort_order: number; source: { billing_month: string; source_key: string } }>).sort((a, b) => a.source.billing_month.localeCompare(b.source.billing_month) || a.source.source_key.localeCompare(b.source.source_key) || a.sort_order - b.sort_order);
-      const outputRows = consolidateRevenueRows(sorted.map((row) => row.csv_cells), propertyName, statementOrder);
-      const csv = renderRevenueCsv(outputRows.map((cells) => ({ postingMonth: '', immediate: true, cells })));
-      download(encode(csv), `売上計上_再取得_${propertyName.replace(/[\\/:*?"<>|]/g, '_')}_${year}${String(period.month).padStart(2, '0')}_${batch.id.slice(0, 8)}.csv`);
-      setNotice('出力済みのCSVを再出力しました。会計への再連携を確認してください。');
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '再取得できませんでした。'); }
-    setBusy(false);
-  };
   const monthConfirmed = confirmed.filter((row) => row.billing_month === billingMonth && !row.released_at);
   const zeroMode = zeroConfirmed || (zeroEligible && !dueEntries.length && candidates.every((source) => source.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0)));
   const toolbar = document.getElementById('revenue-posting-toolbar');
@@ -199,6 +180,5 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
     {error && <p role="alert" className="revenue-posting-error">{error}</p>}{notice && <p role="status" className="revenue-posting-notice">{notice}</p>}
     {monthConfirmed.length > 0 && <details><summary>確定済みの請求明細（{monthConfirmed.length}件）</summary><ul>{monthConfirmed.map((source) => <li key={source.id}><span>{source.source_kind === 'spot' ? 'スポット' : '月次'}・{source.invoice_snapshot?.label || source.source_key.slice(0, 18)}・第{source.version}版</span></li>)}</ul></details>}
     {zeroConfirmed && <p>請求額0円として確定済みです。</p>}
-    {batches.length > 0 && <details><summary>CSV 出力履歴（{batches.length}件）</summary><ul>{batches.map((batch) => <li key={batch.id}><span>{new Date(batch.created_at).toLocaleString('ja-JP')}・{batch.id.slice(0, 8)}</span><button type="button" disabled={busy} onClick={() => void redownload(batch)}>当時のCSVを取得</button></li>)}</ul></details>}
   </section></>;
 }

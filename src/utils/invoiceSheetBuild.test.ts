@@ -23,6 +23,16 @@ test('同じ請求明細項目の検針計算が同一単価なら、合算後�
   assert.deepEqual({ usage: result[0].usage, unitPrice: result[0].unitPrice, amount: result[0].amount }, { usage: 150, unitPrice: 30, amount: 4500 });
 });
 
+test('同じ請求明細項目でも通常分と前倒し分は別行にする', () => {
+  const result = aggregateMeterLines([
+    meterLine({ name: '電気代', usage: 100, amount: 3000 }),
+    meterLine({ name: '電気代（前倒し）', usage: 20, amount: 600, isAdvance: true }),
+  ]);
+  assert.deepEqual(result.map((line) => [line.name, line.usage, line.amount]), [
+    ['電気代', 100, 3000], ['電気代（前倒し）', 20, 600],
+  ]);
+});
+
 test('同じ請求明細項目でも検針単価が異なる場合は単価を非表示にする', () => {
   const result = aggregateMeterLines([
     meterLine({ usage: 100, unitPrice: 30, amount: 3000 }),
@@ -220,6 +230,15 @@ test('看板契約のその他月額は請求書で看板料として表示す�
   assert.equal(sheet.rows[0].values[11], '看板料');
   assert.equal(sheet.rows[0].values[15], '30,000');
   assert.equal(sheet.rows[0].chargeType, '看板料');
+});
+
+test('駐輪場の駐車料金額列は駐輪場利用料として請求する', async () => {
+  const bicycle = { ...source('c1', 'A', 0), unit_type: 'bicycle_parking', monthly_rent_amount: null, monthly_parking_amount: 1000 };
+  const client = fakeClient({ billing_code: [code('A', '1001')], lease_contract: [terms('c1')] }, [bicycle]);
+  const { sheet } = await buildInvoiceSheet(client, 'p', '物件', 2026, 12);
+  assert.equal(sheet.rows[0].values[11], '駐輪場利用料');
+  assert.equal(sheet.rows[0].values[15], '1,000');
+  assert.equal(sheet.rows[0].values[13], '台');
 });
 
 test('同じ請求書の賃料を看板料より先に表示する', async () => {

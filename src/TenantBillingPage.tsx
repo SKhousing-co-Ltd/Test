@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { BillingCodePage } from './BillingCodePage';
 import { BillingStatementPage } from './BillingStatementPage';
 import { PropertyBillingSettings } from './PropertyBillingSettings';
@@ -11,8 +10,7 @@ import './TenantBillingPage.css';
 
 const billingMenus = ['テナントコード一覧', '入金明細', '請求明細', '請求書作成', '請求設定', '入金取込'];
 
-export function TenantBillingPage({ canEdit, canManageSettings }: { canEdit: boolean; canManageSettings: boolean }) {
-  const navigate = useNavigate();
+export function TenantBillingPage({ canEdit }: { canEdit: boolean; canManageSettings: boolean }) {
   const now = useMemo(() => new Date(), []);
   const [properties, setProperties] = useState<BillingProperty[]>([]);
   const [propertyId, setPropertyId] = useState('');
@@ -35,10 +33,10 @@ export function TenantBillingPage({ canEdit, canManageSettings }: { canEdit: boo
   }, []);
 
   return <section className="tenant-billing-page">
-    <TenantBillingControls properties={properties} propertyId={propertyId} onPropertyChange={setPropertyId} period={period} onPeriodChange={setPeriod} onSettingsClick={canManageSettings ? () => navigate('/settings/tenant-billing') : undefined} />
+    <div className="tenant-billing-toolbar"><TenantBillingControls properties={properties} propertyId={propertyId} onPropertyChange={setPropertyId} period={period} onPeriodChange={setPeriod} />
+    <section className="tenant-billing-tabs" aria-label="テナント請求メニュー">{billingMenus.map((label, index) => <button key={label} type="button" className={activeMenu === index ? 'active' : ''} onClick={() => setActiveMenu(index)}>{label}</button>)}</section></div>
     {error && <p className="tenant-billing-notice">{error}</p>}
     {!error && !properties.length && <p className="tenant-billing-notice">テナント請求対象の物件がありません。物件登録で対象物件を有効にしてください。</p>}
-    <section className="tenant-billing-tabs" aria-label="テナント請求メニュー">{billingMenus.map((label, index) => <button key={label} className={activeMenu === index ? 'active' : ''} onClick={() => setActiveMenu(index)}>{label}</button>)}</section>
     {activeMenu === 0
       ? <BillingCodePage canEdit={canEdit} propertyId={propertyId} period={period} />
       : activeMenu === 1 || activeMenu === 2

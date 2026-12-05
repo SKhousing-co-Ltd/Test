@@ -30,3 +30,10 @@ test('継続明細を削除すると以後の月に再表示しない', () => {
   const january = mergeRecurringInvoiceRows(sheet([row('01')]), [cancelled, november], '2027-01-01');
   assert.equal(january.rows.length, 1);
 });
+
+test('翌月分の継続明細は請求月ごとの実日付へ更新する', () => {
+  const manual = { ...row('12', true), manualPeriodOffset: 1, values: [...row('12', true).values] };
+  manual.values[10] = '2027/1/1～2027/1/31分';
+  const january = mergeRecurringInvoiceRows(sheet([row('01')]), [sheet([row('12'), manual])], '2027-01-01');
+  assert.equal(january.rows[1].values[10], '2027/2/1～2027/2/28分');
+});

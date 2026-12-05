@@ -22,7 +22,7 @@ type LineItemAllocation = { billing_code_id: string; line_item: { asset_billing_
 type ChargeType = { billing_charge_type_id: string; charge_type_name: string };
 type AssetLineItem = { asset_billing_line_item_id: string; billing_charge_type_id: string; line_item_name: string; display_name: string | null };
 // 検針データから載せる明細です。数量に使用量、単位に kWh など、単価を出します。
-export type MeterLine = { lineItemId: string | null; name: string; chargeType: string; invoiceNo: number; usage: number | null; unit: string; unitPrice: number | null; amount: number; periodPatternId: string; note: string; isMeterCalculated: boolean; splitRowNo?: number };
+export type MeterLine = { lineItemId: string | null; name: string; chargeType: string; invoiceNo: number; usage: number | null; unit: string; unitPrice: number | null; amount: number; periodPatternId: string; note: string; isMeterCalculated: boolean; isAdvance?: boolean; splitRowNo?: number };
 
 // 同じ請求明細項目を使う小分類は、請求書では1行にまとめます。
 // 小分類ごとの計算結果は保持し、使用量と金額だけをここで合算します。
@@ -31,7 +31,7 @@ export function aggregateMeterLines(lines: MeterLine[]): MeterLine[] {
   const order: string[] = [];
   lines.forEach((line, index) => {
     // 請求明細項目が未設定の行まで小分類名だけでまとめないよう、未設定行は個別扱いにします。
-    const key = line.lineItemId ? `line-item:${line.lineItemId}:split-row:${line.splitRowNo ?? 'combined'}:period:${line.periodPatternId}` : `unassigned:${index}`;
+    const key = line.lineItemId ? `line-item:${line.lineItemId}:split-row:${line.splitRowNo ?? 'combined'}:period:${line.periodPatternId}:advance:${Boolean(line.isAdvance)}` : `unassigned:${index}`;
     if (!grouped.has(key)) order.push(key);
     grouped.set(key, [...(grouped.get(key) ?? []), line]);
   });
@@ -70,7 +70,7 @@ export type AnnualBillingRow = {
   monthlyNetAmount: number;
   accountingNetAmount: number;
 };
-export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; lineNoteRepeat?: boolean; settlementUnitId?: string; sourceAssetId?: string; sourceRowId?: string; billedByAssetId?: string; sourceContractId?: string; depositId?: string; guaranteeFeeId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string }; annualBilling?: AnnualBillingRow };
+export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; lineNoteRepeat?: boolean; manualPeriodOffset?: number | null; settlementUnitId?: string; sourceAssetId?: string; sourceRowId?: string; billedByAssetId?: string; sourceContractId?: string; depositId?: string; guaranteeFeeId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string }; annualBilling?: AnnualBillingRow };
 
 export type AnnualBillingAllocation = {
   invoiceKey: string;
@@ -220,6 +220,7 @@ const fixedItems: Array<{ name: string; field: keyof Pick<RentRollSource, 'month
 ];
 // 駐輪場・看板の区画はレントロール上「その他」に入るため、請求書では契約種別に合う名称へ分けます。
 const lineItemName = (source: RentRollSource, item: (typeof fixedItems)[number]) => {
+  if (item.field === 'monthly_parking_amount' && source.unit_type === 'bicycle_parking') return '駐輪場利用料';
   if (item.field !== 'other_monthly_amount') return item.name;
   if (source.unit_type === 'bicycle_parking') return '駐輪場利用料';
   if (source.unit_type === 'signage') return '看板料';
@@ -399,6 +400,12 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   // 検針日から決まる請求期間もあるため、検針データの検針日を使って期間を求めます。
   const meterData = meterResult.data;
   const meterNotice = meterResult.error ? `検針データを読み込めませんでした（公共料金は載っていません）: ${meterResult.error}` : '';
+  const hasAdvanceLines = meterData?.lines.some((line) => line.sourceName.startsWith('【前倒し】')) ?? false;
+  const advanceResult = hasAdvanceLines
+    ? await client.from('tenant_advance_billing').select('tenant_id,termination_date').eq('asset_id', propertyId).eq('billing_month', referenceDate)
+    : null;
+  if (advanceResult?.error) throw new Error(`前倒し対象期間を読み込めませんでした: ${advanceResult.error.message}`);
+  const advanceEndByTenant = new Map((advanceResult?.data ?? []).map((row) => [row.tenant_id, row.termination_date]));
   const periodRangeByPattern = Object.fromEntries(periodPatterns.map((pattern) => [pattern.billing_period_pattern_id, periodRange(calendarYear, month, pattern)]));
   const meterPeriodPatternId = (patternId: string, category: 'electric' | 'water' | 'gas') => {
     const pattern = periodPatterns.find((row) => row.billing_period_pattern_id === patternId);
@@ -429,6 +436,18 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     const isoDate = (date: string) => date.includes('/') ? date.split('/').map((part, index) => index ? part.padStart(2, '0') : part).join('-') : date;
     const baseStart = isoDate(base.start);
     const baseEnd = isoDate(base.end);
+    if (line.sourceName.startsWith('【前倒し】')) {
+      const advanceEnd = advanceEndByTenant.get(line.tenantId);
+      if (!advanceEnd) throw new Error(`${line.tenantName}の前倒し対象期間を確認できません。`);
+      const advanceStart = new Date(Date.parse(`${baseEnd}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      const id = `${baseId}:advance:${advanceStart}:${advanceEnd}`;
+      if (!periodRangeByPattern[id]) {
+        const pattern = periodPatterns.find((row) => row.billing_period_pattern_id === baseId)!;
+        periodPatterns.push({ ...pattern, billing_period_pattern_id: id, pattern_name: `${pattern.pattern_name}（前倒し）` });
+        periodRangeByPattern[id] = { start: advanceStart, end: advanceEnd };
+      }
+      return id;
+    }
     const meterContract = line.meterReadingContractId ? meterContractById.get(line.meterReadingContractId) : undefined;
     const physicalUnits = meterContract?.units ? (Array.isArray(meterContract.units) ? meterContract.units : [meterContract.units]).map((unit) => unit.unit_id) : [];
     const sources = [...rentRollSources.values()].filter((source) => source.tenant_id === line.tenantId && (!line.settlementUnitId || source.lease_contract_unit_id === line.settlementUnitId) && (!physicalUnits.length || (source.unit_id && physicalUnits.includes(source.unit_id))));
@@ -522,7 +541,9 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     const meterSplit = line.meterReadingContractId ? meterSplitByContract.get(line.meterReadingContractId) : undefined;
     const note = meterSplit?.splitItems.includes('variable') ? meterSplit.note : '';
     const splitRowNo = meterSplit?.splitItems.includes('variable') && (meterContractCountByTenant.get(line.tenantId) ?? 0) > 1 ? meterSplit.rowNo : undefined;
-    invoice.meterLines.push({ lineItemId: line.lineItemId, name: assetItem ? assetItem.display_name || assetItem.line_item_name : line.sourceName, chargeType: chargeName ?? '', invoiceNo: line.invoiceNo, usage: line.usage, unit: line.unit, unitPrice: line.unitPrice, amount: line.amount, periodPatternId: meterPeriodForTenant(line), note, isMeterCalculated: line.isMeterCalculated, splitRowNo });
+    const isAdvance = line.sourceName.startsWith('【前倒し】');
+    const baseName = assetItem ? assetItem.display_name || assetItem.line_item_name : line.sourceName.replace(/^【前倒し】/, '');
+    invoice.meterLines.push({ lineItemId: line.lineItemId, name: isAdvance ? `${baseName}（前倒し）` : baseName, chargeType: chargeName ?? '', invoiceNo: line.invoiceNo, usage: line.usage, unit: line.unit, unitPrice: line.unitPrice, amount: line.amount, periodPatternId: meterPeriodForTenant(line), note, isMeterCalculated: line.isMeterCalculated, isAdvance, splitRowNo });
     invoices.set(key, invoice);
   }
   const periodPatternByRow: Record<string, string> = {};

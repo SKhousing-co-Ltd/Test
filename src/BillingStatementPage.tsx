@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { supabase } from './lib/supabase';
-import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, saveInvoiceSheet, statementRows, type InvoiceSheet, type StatementRow } from './utils/invoiceSheet';
-import { mergeRecurringInvoiceRows, removeManualInvoiceRow } from './utils/recurringInvoiceRows';
+import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementRow } from './utils/invoiceSheet';
+import { mergeRecurringInvoiceRows } from './utils/recurringInvoiceRows';
 import type { BillingPeriod } from './TenantBillingControls';
 import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
 import { monthStart, spotInvoicesForMonth } from './utils/spotInvoices';
@@ -16,18 +16,25 @@ import './BillingStatementPage.css';
 // 小計・消費税・合計は請求書の金額（消費税は課税の明細の合計×10%、切り捨て）を使います。
 type StatementKind = 'payment' | 'invoice';
 type ChargeType = { billing_charge_type_id: string; charge_type_name: string; sort_order?: number };
-type BillingLineItem = { billing_charge_type_id: string };
+type BillingLineItem = { billing_charge_type_id: string; line_item_name: string; display_name: string | null };
 type Column = { key: string; label: string };
 const currency = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 0 });
 const amount = (value: number) => value ? currency.format(value) : '—';
-const monthKey = (period: BillingPeriod) => `${period.fiscalYear + (period.month <= 3 ? 1 : 0)}${String(period.month).padStart(2, '0')}`;
+type ColumnWidthKey = 'code' | 'floor' | 'tenant' | 'amount' | 'date';
+const columnWidthStorageKey = 'tenant-billing-statement-column-widths-v1';
+const defaultColumnWidths: Record<ColumnWidthKey, number> = { code: 72, floor: 54, tenant: 420, amount: 125, date: 94 };
+const loadColumnWidths = (): Record<ColumnWidthKey, number> => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(columnWidthStorageKey) ?? '{}') as Partial<Record<ColumnWidthKey, number>>;
+    return Object.fromEntries(Object.entries(defaultColumnWidths).map(([key, width]) => [key, Number.isFinite(saved[key as ColumnWidthKey]) ? Math.max(44, saved[key as ColumnWidthKey]!) : width])) as Record<ColumnWidthKey, number>;
+  } catch { return defaultColumnWidths; }
+};
 
 export function BillingStatementPage({ kind, propertyId, propertyName, period, canEdit }: { kind: StatementKind; propertyId: string; propertyName: string; period: BillingPeriod; canEdit: boolean }) {
   const [rows, setRows] = useState<StatementRow[]>([]);
   const [spotRows, setSpotRows] = useState<StatementRow[]>([]);
   const [includeSpots, setIncludeSpots] = useState(false);
   const [invoiceSheet, setInvoiceSheet] = useState<InvoiceSheet | null>(null);
-  const [deletingRowId, setDeletingRowId] = useState('');
   const [chargeTypes, setChargeTypes] = useState<ChargeType[]>([]);
   const [invoiceIssueDate, setInvoiceIssueDate] = useState('');
   const [crossBillingAdjustment, setCrossBillingAdjustment] = useState(0);
@@ -37,7 +44,19 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   const [notice, setNotice] = useState('');
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropBefore, setDropBefore] = useState<number | null>(null);
+  const [columnWidths, setColumnWidths] = useState(loadColumnWidths);
   const calendarYear = period.fiscalYear + (period.month <= 3 ? 1 : 0);
+  useEffect(() => { localStorage.setItem(columnWidthStorageKey, JSON.stringify(columnWidths)); }, [columnWidths]);
+  const startColumnResize = (key: ColumnWidthKey, event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault(); event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = columnWidths[key];
+    const resize = (moveEvent: PointerEvent) => setColumnWidths((current) => ({ ...current, [key]: Math.max(key === 'tenant' ? 120 : 44, startWidth + moveEvent.clientX - startX) }));
+    const stop = () => { window.removeEventListener('pointermove', resize); window.removeEventListener('pointerup', stop); document.body.classList.remove('statement-column-resizing'); };
+    document.body.classList.add('statement-column-resizing');
+    window.addEventListener('pointermove', resize); window.addEventListener('pointerup', stop);
+  };
+  const resizer = (label: string, key: ColumnWidthKey) => <button type="button" className="statement-column-resizer" aria-label={`${label}の列幅を変更`} onPointerDown={(event) => startColumnResize(key, event)} />;
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
@@ -45,7 +64,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
       setLoading(true); setError('');
       try {
         const [lineItemResult, typeResult, saved, savedOrder, recurringResult, spotResult] = await Promise.all([
-          supabase.from('asset_billing_line_item').select('billing_charge_type_id').eq('asset_id', propertyId).eq('is_active', true),
+          supabase.from('asset_billing_line_item').select('billing_charge_type_id, line_item_name, display_name').eq('asset_id', propertyId).eq('is_active', true),
           supabase.from('billing_charge_type').select('billing_charge_type_id, charge_type_name, sort_order').eq('is_active', true).order('sort_order'),
           loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month),
           loadSavedTenantOrder(supabase, propertyId),
@@ -65,7 +84,12 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         setChargeTypes(((typeResult.data ?? []) as ChargeType[]).filter((type) => usedTypeIds.has(type.billing_charge_type_id)));
         const tenantRank = new Map(savedOrder.sort((left, right) => left.sort_order - right.sort_order).map((item, index) => [item.tenant_id, index]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, sheet.rows);
-        const displayRows = await resolveCrossAssetRows(supabase, propertyId, calendarYear, period.month, currentNames.map((row, index) => sheet.invoiceStatuses?.[row.invoiceKey] ? sheet.rows[index] : row));
+        const resolvedRows = await resolveCrossAssetRows(supabase, propertyId, calendarYear, period.month, currentNames.map((row, index) => sheet.invoiceStatuses?.[row.invoiceKey] ? sheet.rows[index] : row));
+        const typeNames = new Map(((typeResult.data ?? []) as ChargeType[]).map((type) => [type.billing_charge_type_id, type.charge_type_name]));
+        const chargeTypeByItem = new Map(((lineItemResult.data ?? []) as BillingLineItem[]).map((item) => [item.display_name || item.line_item_name, typeNames.get(item.billing_charge_type_id)]));
+        const displayRows = resolvedRows.map((row) => row.id.includes(':manual:')
+          ? { ...row, chargeType: chargeTypeByItem.get(row.values[11]) ?? row.chargeType }
+          : row);
         if (cancelled) return;
         const physicalRows = displayRows.filter((row) => !row.sourceAssetId || row.sourceAssetId === propertyId);
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
@@ -92,23 +116,6 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   }, [propertyId, propertyName, calendarYear, period.month]);
 
   const endDrag = () => { setDragIndex(null); setDropBefore(null); };
-  const deleteAddedLine = async (rowId: string) => {
-    if (!supabase || !invoiceSheet) return;
-    if (invoiceSheet.rows.some((row) => row.id === rowId && (row.depositId || row.guaranteeFeeId))) return;
-    const invoiceKey = invoiceSheet.rows.find((row) => row.id === rowId)?.invoiceKey;
-    if (invoiceKey && invoiceSheet.invoiceStatuses?.[invoiceKey]?.state === 'issued') return;
-    const next = removeManualInvoiceRow(invoiceSheet, rowId);
-    if (next === invoiceSheet) return;
-    setDeletingRowId(rowId); setError('');
-    try {
-      await saveInvoiceSheet(supabase, propertyId, calendarYear, period.month, next);
-      setInvoiceSheet(next);
-      const rank = new Map(rows.map((row, index) => [row.key, index]));
-      setRows(statementRows(next.rows).sort((left, right) => (rank.get(left.key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.key) ?? Number.MAX_SAFE_INTEGER)));
-      setNotice('追加明細を削除しました。請求書作成にも反映されます。');
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '追加明細を削除できませんでした'); }
-    finally { setDeletingRowId(''); }
-  };
   const dragOver = (event: DragEvent<HTMLTableRowElement>, index: number) => {
     if (dragIndex === null) return;
     event.preventDefault(); event.dataTransfer.dropEffect = 'move';
@@ -141,7 +148,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   const columnCount = 3 + columns.length + 3 + (kind === 'payment' ? 3 : 0);
   return <section className="billing-statement-page">
     <header className="billing-statement-heading">
-      <div className="billing-statement-title"><div><p className="section-kicker">{monthKey(period)}</p><h3>{title}（{propertyName || '物件未選択'}）</h3></div><label><input type="checkbox" checked={includeSpots} onChange={(event) => setIncludeSpots(event.target.checked)} />スポット発行分を含む</label></div>
+      <div className="billing-statement-title"><div><h3>{title}（{propertyName || '物件未選択'}）</h3></div><label><input type="checkbox" checked={includeSpots} onChange={(event) => setIncludeSpots(event.target.checked)} />スポット発行分を含む</label></div>
       <div className="billing-statement-dates">
         {kind === 'invoice' && <span>支払期日：{dueDates.length ? dueDates.join('・') : '未設定'}</span>}
         {kind === 'invoice' && <span>請求書発行日：{invoiceIssueDate ? invoiceIssueDate.replace(/-/g, '/') : '未設定'}</span>}
@@ -152,12 +159,12 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
     {kind === 'invoice' && canEdit && <RevenuePostingPanel propertyId={propertyId} propertyName={propertyName} period={period} statementOrder={[...rows, ...spotRows].map((row) => ({ code: row.code, tenantName: row.tenantName }))} />}
     {notice && <p className="billing-statement-notice">{notice}</p>}
     {error && <p className="billing-statement-notice">{error}</p>}
-    <div className="billing-statement-table-wrap"><table>
-      <colgroup><col className="statement-handle" /><col className="statement-code" /><col className="statement-floor" /><col className="statement-tenant" />{columns.map((column) => <col className="statement-money" key={column.key} />)}<col className="statement-money" /><col className="statement-money" /><col className="statement-money" />{kind === 'payment' && <><col className="statement-money" /><col className="statement-money" /><col className="statement-date" /></>}</colgroup>
-      <thead><tr><th aria-label="並べ替え" /><th>コード</th><th>階</th><th>テナント名</th>{columns.map((column) => <th className="numeric" key={column.key}>{column.label}</th>)}<th className="numeric">小計</th><th className="numeric">消費税</th><th className="numeric">合計</th>{kind === 'payment' && <><th className="numeric">未入金額</th><th className="numeric">入金額</th><th>入金日</th></>}</tr></thead>
+    <div className="billing-statement-table-wrap"><table style={{ width: 34 + columnWidths.code + columnWidths.floor + columnWidths.tenant + columnWidths.amount * (columns.length + 3 + (kind === 'payment' ? 2 : 0)) + (kind === 'payment' ? columnWidths.date : 0) }}>
+      <colgroup><col className="statement-handle" /><col style={{ width: columnWidths.code }} /><col style={{ width: columnWidths.floor }} /><col style={{ width: columnWidths.tenant }} />{columns.map((column) => <col style={{ width: columnWidths.amount }} key={column.key} />)}<col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} />{kind === 'payment' && <><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.date }} /></>}</colgroup>
+      <thead><tr><th aria-label="並べ替え" /><th>コード{resizer('コード', 'code')}</th><th>階{resizer('階', 'floor')}</th><th>テナント名{resizer('テナント名', 'tenant')}</th>{columns.map((column) => <th className="numeric" key={column.key}>{column.label}{resizer(column.label, 'amount')}</th>)}<th className="numeric">小計{resizer('小計', 'amount')}</th><th className="numeric">消費税{resizer('消費税', 'amount')}</th><th className="numeric">合計{resizer('合計', 'amount')}</th>{kind === 'payment' && <><th className="numeric">未入金額{resizer('未入金額', 'amount')}</th><th className="numeric">入金額{resizer('入金額', 'amount')}</th><th>入金日{resizer('入金日', 'date')}</th></>}</tr></thead>
       <tbody>{loading ? <tr><td colSpan={columnCount + 1}>読み込み中…</td></tr> : visibleRows.map((row, index) => <tr key={row.key} className={[spotKeys.has(row.key) ? 'statement-spot-row' : '', dragIndex === index ? 'statement-dragging' : '', dropBefore === index ? 'statement-drop-before' : '', dropBefore === index + 1 && index === visibleRows.length - 1 ? 'statement-drop-after' : ''].filter(Boolean).join(' ') || undefined} onDragOver={(event) => dragOver(event, index)} onDrop={(event) => void drop(event)}>
         <td className="statement-handle-cell"><span className={`statement-drag-handle${includeSpots ? ' statement-drag-handle-hidden' : ''}`} draggable={!includeSpots} title={includeSpots ? undefined : 'ドラッグして並べ替え'} aria-label={includeSpots ? undefined : `${row.tenantName}を並べ替え`} aria-hidden={includeSpots || undefined} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.key); setDragIndex(index); }} onDragEnd={endDrag}>⋮⋮</span></td>
-        <td><strong>{row.code || '—'}</strong></td><td>{row.floor || '—'}</td><td>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}{kind === 'invoice' && invoiceSheet?.rows.filter((item) => item.invoiceKey === row.key && item.id.includes(':manual:')).map((item) => <div className="statement-added-line" key={item.id}><span>追加：{item.values[11]}（{item.values[15]}円）</span>{!item.depositId && !item.guaranteeFeeId && <button type="button" disabled={Boolean(deletingRowId) || invoiceSheet.invoiceStatuses?.[item.invoiceKey]?.state === 'issued'} onClick={() => void deleteAddedLine(item.id)}>削除</button>}</div>)}</td>
+        <td><strong>{row.code || '—'}</strong></td><td>{row.floor.replace(/[FＦ]$/i, '') || '—'}</td><td>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}</td>
         {columns.map((column) => <td className="numeric" key={column.key}>{amount(row.amounts[column.key] ?? 0)}</td>)}
         <td className="numeric">{amount(row.subtotal)}</td><td className="numeric">{amount(row.tax)}</td><td className="numeric total">{amount(row.total)}</td>
         {kind === 'payment' && <><td className="numeric">{amount(paymentDisplay[row.key]?.unpaid ?? row.total)}</td><td className="numeric">{amount(paymentDisplay[row.key]?.received ?? 0)}</td><td>{paymentDisplay[row.key]?.dates.map((date) => date.replace(/-/g, '/')).join('・') || '—'}</td></>}
