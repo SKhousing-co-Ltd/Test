@@ -213,7 +213,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
       const linkedRecordIds = new Set<string>();
       if (appsuiteRecordIds.length) {
         const batchCount = Math.ceil(appsuiteRecordIds.length / 250);
-        const [contractLinkBatches, historicalLinkBatches] = await Promise.all([
+        const [contractLinkBatches, historicalLinkBatches, appliedCreateBatches] = await Promise.all([
           Promise.all(Array.from({ length: batchCount }, (_, index) => {
           const ids = appsuiteRecordIds.slice(index * 250, (index + 1) * 250);
           return supabase!.from('workflow_contract_link').select('appsuite_record_id, lease_contract_id').in('appsuite_record_id', ids);
@@ -222,8 +222,16 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
             const ids = appsuiteRecordIds.slice(index * 250, (index + 1) * 250);
             return supabase!.from('workflow_historical_contract_link').select('appsuite_record_id').in('appsuite_record_id', ids);
           })),
+          Promise.all(Array.from({ length: batchCount }, (_, index) => {
+            const ids = appsuiteRecordIds.slice(index * 250, (index + 1) * 250);
+            return supabase!.from('change_request').select('source_appsuite_record_id')
+              .eq('source_type', 'desknets').eq('request_type', 'contract_create').eq('status', 'applied')
+              .not('lease_contract_id', 'is', null).in('source_appsuite_record_id', ids);
+          })),
         ]);
-        const linkError = contractLinkBatches.find((batch) => batch.error)?.error ?? historicalLinkBatches.find((batch) => batch.error)?.error;
+        const linkError = contractLinkBatches.find((batch) => batch.error)?.error
+          ?? historicalLinkBatches.find((batch) => batch.error)?.error
+          ?? appliedCreateBatches.find((batch) => batch.error)?.error;
         if (linkError) {
           setError(`契約との紐づきを確認できませんでした: ${linkError.message}`);
           setLoading(false);
@@ -231,6 +239,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
         }
         for (const batch of contractLinkBatches) for (const link of batch.data ?? []) if (link.lease_contract_id) linkedRecordIds.add(link.appsuite_record_id);
         for (const batch of historicalLinkBatches) for (const link of batch.data ?? []) linkedRecordIds.add(link.appsuite_record_id);
+        for (const batch of appliedCreateBatches) for (const request of batch.data ?? []) if (request.source_appsuite_record_id) linkedRecordIds.add(request.source_appsuite_record_id);
       }
       const activeWithLinkState = activeRows.map((row) => ({
         ...row,

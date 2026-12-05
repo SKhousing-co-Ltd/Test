@@ -47,6 +47,10 @@ type LinkedContract = {
   contract: { contract_start_date: string | null; contract_end_date: string | null; tenant: { tenant_name: string } | null } | null;
   contract_unit: { unit: { unit_code: string; floor_label: string | null; asset: { asset_name: string } | null } | null } | null;
 };
+type LinkedHistoricalContract = {
+  workflow_historical_contract_link_id: string; historical_contract_key: string; snapshot_date: string;
+  property_name: string; unit_code: string | null; tenant_name: string | null; link_role: string; operation_kind: string;
+};
 type ContractUnitOption = {
   lease_contract_unit_id: string;
   lease_contract_id?: string;
@@ -872,6 +876,8 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
   const [workflowCandidates, setWorkflowCandidates] = useState<WorkflowContractCandidate[]>([]);
   const [workflowLinks, setWorkflowLinks] = useState<LinkedContract[]>([]);
   const [workflowLinksRecordId, setWorkflowLinksRecordId] = useState<string | null>(null);
+  const [historicalLinks, setHistoricalLinks] = useState<LinkedHistoricalContract[]>([]);
+  const [historicalLinksRecordId, setHistoricalLinksRecordId] = useState<string | null>(null);
   const [manualContractSearch, setManualContractSearch] = useState('');
   const [manualContractId, setManualContractId] = useState('');
   const [terminationContractIds, setTerminationContractIds] = useState<string[]>([]);
@@ -1171,6 +1177,24 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
       });
     return () => { cancelled = true; };
   }, [selectedAppsuiteRecordId, selected?.request_type, selected?.row_version]);
+
+  useEffect(() => {
+    const recordId = selected?.source_appsuite_record_id;
+    if (!supabase || !recordId || !isAppsuiteContractRequest) { setHistoricalLinks([]); setHistoricalLinksRecordId(null); return; }
+    setHistoricalLinks([]); setHistoricalLinksRecordId(null);
+    let cancelled = false;
+    void supabase.from('workflow_historical_contract_link')
+      .select('workflow_historical_contract_link_id, historical_contract_key, snapshot_date, property_name, unit_code, tenant_name, link_role, operation_kind')
+      .eq('appsuite_record_id', recordId)
+      .order('snapshot_date', { ascending: false })
+      .then(({ data, error: linkError }) => {
+        if (cancelled) return;
+        if (linkError) { setError(`過去契約リンクを読み込めませんでした: ${linkError.message}`); return; }
+        setHistoricalLinks((data ?? []) as LinkedHistoricalContract[]);
+        setHistoricalLinksRecordId(recordId);
+      });
+    return () => { cancelled = true; };
+  }, [isAppsuiteContractRequest, selected?.source_appsuite_record_id, selected?.row_version]);
 
   useEffect(() => {
     const recordId = selected?.source_appsuite_record_id;
@@ -1544,6 +1568,10 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
             {editable && <button className="secondary-button" onClick={() => void confirmHistoricalContract(candidate)} disabled={working}>過去履歴に紐付ける</button>}
           </article>)}
         </details>}
+        {isAppsuiteContractRequest && <section className="change-card">
+          <h4>過去契約との紐づけ ({historicalLinks.length}件)</h4>
+          {historicalLinksRecordId !== selected?.source_appsuite_record_id ? <p className="muted">過去契約リンクを読み込み中…</p> : historicalLinks.length === 0 ? <p className="muted">この稟議に確定済みの過去契約リンクはありません。</p> : <ul>{historicalLinks.map((link) => <li key={link.workflow_historical_contract_link_id}>{[link.property_name, link.tenant_name, link.unit_code, `基準日 ${link.snapshot_date}`, link.link_role === 'primary' ? '主対象' : '関連', link.operation_kind].filter(Boolean).join(' / ')}</li>)}</ul>}
+        </section>}
         <AppsuiteSourceContext request={selected} />
         {selected.source_change_pending && <section className="change-card change-source-update-warning"><div><h4>AppSuite原文が同期後に更新されています</h4><p>前回確認した内容と最新内容を比較してください。既に確定した契約データは自動で戻りません。</p></div>
           {(selected.source_revisions ?? []).filter((revision) => !revision.acknowledged_at).slice(-1).map((revision) => {
