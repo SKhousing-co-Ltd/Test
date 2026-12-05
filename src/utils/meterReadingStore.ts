@@ -832,6 +832,10 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
   const monthRows = (monthResult.data ?? []) as Array<{ billing_month: string; meter_date: string | null; meter_date_electric: string | null; meter_date_water: string | null; meter_date_gas: string | null; status: 'draft' | 'confirmed' }>;
   const currentMonth = monthRows.find((row) => row.billing_month === billingMonth);
   const previousMonthRow = monthRows.find((row) => row.billing_month === previousMonth);
+  // 請求月の検針がまだ始まっていない場合は、直前に確定した検針を請求へ使う。
+  if (!currentMonth && previousMonthRow?.status === 'confirmed') {
+    return loadMeterInvoiceData(client, assetId, previous.year, previous.month);
+  }
   const meterDates = Object.fromEntries(categoryIds.map((category) => [category, {
     current: currentMonth?.[`meter_date_${category}`] ?? currentMonth?.meter_date ?? '',
     previous: previousMonthRow?.[`meter_date_${category}`] ?? previousMonthRow?.meter_date ?? '',

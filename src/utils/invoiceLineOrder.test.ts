@@ -38,3 +38,12 @@ test('同名の明細は元の明細IDで区別する', () => {
   const current = [row('a', 'a:0:power-A', '電気代', true), row('a', 'a:1:power-B', '電気代')];
   assert.deepEqual(inheritInvoiceLineOrder(current, previous).map((item) => item.id), ['a:1:power-B', 'a:0:power-A']);
 });
+
+test('任意明細を並べ替えた位置を再構築後も保持する', () => {
+  const manual = row('a', 'a:manual:abc', '共益費');
+  const original = [row('a', 'a:0:rent', '賃料', true), row('a', 'a:1:power', '電気代'), manual];
+  const moved = moveInvoiceLineBefore(original, manual.id, 'a:1:power', false);
+  assert.deepEqual(moved.map((item) => item.id), ['a:0:rent', manual.id, 'a:1:power']);
+  const rebuilt = [original[0], original[1], manual];
+  assert.deepEqual(inheritInvoiceLineOrder(rebuilt, moved).map((item) => item.id), ['a:0:rent', manual.id, 'a:1:power']);
+});
