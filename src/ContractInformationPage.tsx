@@ -53,6 +53,8 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
   const [detailError, setDetailError] = useState('');
 
   const [billingTerms, setBillingTerms] = useState<BillingTerms | null>(null);
+  const [additionalBillingTerms, setAdditionalBillingTerms] = useState({ prorate_on_move_out: false, garage_certificate_fee_amount: 10000 });
+  const [garageFeeDraft, setGarageFeeDraft] = useState('10000');
   const [billingLoading, setBillingLoading] = useState(false);
   const [billingError, setBillingError] = useState('');
   const [savingBillingTerms, setSavingBillingTerms] = useState(false);
@@ -187,12 +189,17 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
       }
       const { data, error: loadError } = await supabase
         .from('lease_contract')
-        .select('due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset')
+        .select('due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, prorate_on_move_out, garage_certificate_fee_amount')
         .eq('lease_contract_id', leaseContractId)
         .maybeSingle();
       if (cancelled) return;
       if (loadError) setBillingError(`請求条件を読み込めませんでした: ${loadError.message}`);
       setBillingTerms((data as BillingTerms | null) ?? null);
+      if (data) {
+        const fee = Number(data.garage_certificate_fee_amount ?? 10000);
+        setAdditionalBillingTerms({ prorate_on_move_out: data.prorate_on_move_out === true, garage_certificate_fee_amount: fee });
+        setGarageFeeDraft(String(fee));
+      }
       setBillingLoading(false);
     };
     void loadBilling();
@@ -270,8 +277,27 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
     setBillingTerms(next);
   };
 
+  const updateAdditionalBillingTerms = async (patch: Partial<typeof additionalBillingTerms>) => {
+    const leaseContractId = detail?.contract.lease_contract_id;
+    if (!supabase || !canEditBillingTerms || !leaseContractId || savingBillingTerms) return;
+    const next = { ...additionalBillingTerms, ...patch };
+    setSavingBillingTerms(true); setBillingError('');
+    const { error: saveError } = await supabase.rpc('update_lease_contract_additional_billing_terms', {
+      p_lease_contract_id: leaseContractId,
+      p_prorate_on_move_out: next.prorate_on_move_out,
+      p_garage_certificate_fee_amount: next.garage_certificate_fee_amount,
+    });
+    setSavingBillingTerms(false);
+    if (saveError) {
+      setBillingError(`請求条件を更新できませんでした: ${saveError.message}`);
+      setGarageFeeDraft(String(additionalBillingTerms.garage_certificate_fee_amount));
+    }
+    else setAdditionalBillingTerms(next);
+  };
+
   const selectedProperty = properties.find((property) => property.propertyId === propertyId);
   const contract = detail?.contract;
+  const isParkingContract = rows.find((row) => row.lease_contract_unit_id === selectedLeaseContractUnitId)?.unit_type === 'parking';
 
   return <section className="contract-information-page">
     <div className="contract-information-heading">
@@ -355,13 +381,14 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
         </div>
 
         <div className="contract-information-section-heading"><div><h3>請求条件</h3></div></div>
+        <div className="contract-billing-conditions">
         {!canEditBillingTerms && <p className="contract-information-notice muted">編集は総務経理部の担当者のみ行えます。</p>}
         {billingError && <p className="contract-information-notice">{billingError}</p>}
         {billingLoading && <p className="contract-information-empty">読み込み中…</p>}
         {!billingLoading && billingTerms && (() => {
           const terms = billingTerms;
           const disabled = !canEditBillingTerms || savingBillingTerms;
-          return <div className="contract-detail-grid billing-terms-grid">
+          return <div className="billing-terms-grid">
             <div className="billing-terms-field">
               <span className="billing-terms-label">入金期日</span>
               <div className="billing-terms-controls">
@@ -399,10 +426,22 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
               </div>
               {terms.is_annual_billing && <small className="billing-terms-preview">請求月に月額×12で請求し、それ以外の月は0円で請求します（明細項目1は空白）。</small>}
             </div>
+            <div className="billing-terms-field">
+              <label className="billing-terms-label" htmlFor="move-out-proration">解約月の日割り</label>
+              <select id="move-out-proration" value={additionalBillingTerms.prorate_on_move_out ? 'yes' : 'no'} disabled={disabled} onChange={(event) => void updateAdditionalBillingTerms({ prorate_on_move_out: event.target.value === 'yes' })}>
+                <option value="no">しない</option><option value="yes">する</option>
+              </select>
+              <small className="billing-terms-preview">{additionalBillingTerms.prorate_on_move_out ? '解約日までの固定費を日割り計算します。' : '解約日が含まれる月の末日まで固定費を請求します。'}</small>
+            </div>
+            {isParkingContract && <div className="billing-terms-field">
+              <label className="billing-terms-label" htmlFor="garage-certificate-fee">車庫証明発行手数料（税抜）</label>
+              <div className="billing-terms-controls"><input id="garage-certificate-fee" type="number" min="0" step="1" value={garageFeeDraft} disabled={disabled} onChange={(event) => setGarageFeeDraft(event.target.value)} onBlur={() => { const fee = Number(garageFeeDraft); if (!garageFeeDraft || !Number.isFinite(fee) || fee < 0) { setBillingError('車庫証明発行手数料は0円以上の金額を入力してください。'); setGarageFeeDraft(String(additionalBillingTerms.garage_certificate_fee_amount)); return; } if (fee !== additionalBillingTerms.garage_certificate_fee_amount) void updateAdditionalBillingTerms({ garage_certificate_fee_amount: fee }); }} />円</div>
+              <small className="billing-terms-preview">車庫証明を請求するときに使用します。</small>
+            </div>}
           </div>;
         })()}
 
-        <div className="contract-information-section-heading"><div><h3>他ビルの主契約と請求を紐づける</h3></div></div>
+        <div className="billing-terms-subheading"><h4>他ビルの主契約と請求を紐づける</h4></div>
         <p className="contract-information-notice muted">この契約の請求書を、同じテナントの別ビルにある主契約の請求書へまとめます。</p>
         <label className="billing-terms-check"><input type="checkbox" checked={crossBillingDraft} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => { if (event.target.checked) setCrossBillingDraft(true); else void updateMainContract(''); }} />他ビルの主契約と一緒に請求する</label>
         {crossBillingDraft && <label className="billing-terms-field">主契約ビル・契約
@@ -413,6 +452,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
           </label>}
 
         <ContractBillingUnitsSection leaseContractId={contract.lease_contract_id} propertyId={propertyId} canEdit={canEditBillingTerms} onEnabledChange={setBillingUnitsEnabled} />
+        </div>
         {!billingUnitsEnabled && selectedLeaseContractUnitId && propertyId && <ContractUtilityPricesSection leaseContractUnitId={selectedLeaseContractUnitId} propertyId={propertyId} canEdit={canEditBillingTerms} />}
       </>}
       </div>

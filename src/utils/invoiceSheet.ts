@@ -288,7 +288,7 @@ export type SpotInvoice = {
   rows: InvoiceRow[];
 };
 export type BuiltInvoiceSheet = { sheet: InvoiceSheet; duePatterns: DuePattern[]; periodPatterns: PeriodPattern[]; meterNotice: string; termsNotice: string };
-const termsColumns = 'lease_contract_id, due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset';
+const termsColumns = 'lease_contract_id, due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, prorate_on_move_out';
 const dueKey = (terms: BillingTerms) => `${terms.due_month_offset}:${terms.due_day_of_month}:${terms.due_holiday_adjustment}`;
 const periodKey = (terms: BillingTerms) => `${terms.period_month_offset}:${terms.is_annual_billing}:${terms.annual_billing_month}:${terms.annual_start_offset}`;
 
@@ -387,7 +387,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   }
   const termsResult = contractIds.length ? await client.from('lease_contract').select(termsColumns).in('lease_contract_id', contractIds) : { data: [], error: null };
   if (termsResult.error) throw new Error(`契約の請求条件を読み込めませんでした: ${termsResult.error.message}`);
-  const termsByContract = new Map(((termsResult.data ?? []) as Array<BillingTerms & { lease_contract_id: string }>).map((row) => [row.lease_contract_id, row as BillingTerms]));
+  const termsByContract = new Map(((termsResult.data ?? []) as Array<BillingTerms & { lease_contract_id: string; prorate_on_move_out: boolean }>).map((row) => [row.lease_contract_id, row]));
   const termsOf = (contractId: string | null) => (contractId ? termsByContract.get(contractId) : undefined) ?? defaultBillingTerms;
   // 同じ入金期日の条件の請求書は、同じ入金期日パターンにまとめます。同じ条件の請求書は同じ入金期日パターンにまとめます。
   const duePatterns: DuePattern[] = [];
@@ -492,9 +492,10 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       const monthlyAmount = Number(source[item.field] ?? 0); if (!monthlyAmount) continue;
       const billingPeriod = termsPeriod(month, termsOf(source.lease_contract_id));
       const serviceDate = new Date(Date.UTC(calendarYear, month - 1 + billingPeriod.startOffset, 1)).toISOString().slice(0, 10);
-      const servicePeriod = billingPeriod.monthsCovered === 1 ? fixedChargeServicePeriod(serviceDate, source.contract_start_date, source.lease_start_date, source.actual_end_date ?? source.contract_end_date, source.lease_end_date, source.prorate_on_move_out === true) : null;
+      const prorateOnMoveOut = Boolean(source.lease_contract_id && termsByContract.get(source.lease_contract_id)?.prorate_on_move_out);
+      const servicePeriod = billingPeriod.monthsCovered === 1 ? fixedChargeServicePeriod(serviceDate, source.contract_start_date, source.lease_start_date, source.actual_end_date ?? source.contract_end_date, source.lease_end_date, prorateOnMoveOut) : null;
       const amount = billingPeriod.monthsCovered === 1
-        ? prorateFixedCharge(monthlyAmount, serviceDate, source.contract_start_date, source.lease_start_date, source.actual_end_date ?? source.contract_end_date, source.lease_end_date, source.prorate_on_move_out === true)
+        ? prorateFixedCharge(monthlyAmount, serviceDate, source.contract_start_date, source.lease_start_date, source.actual_end_date ?? source.contract_end_date, source.lease_end_date, prorateOnMoveOut)
         : monthlyAmount;
       if (!amount) continue;
       const itemName = lineItemName(source, item);
