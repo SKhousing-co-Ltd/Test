@@ -122,11 +122,23 @@ function App() {
     if (blockUi) setIsLoading(true);
     const { data, error } = await supabase
       .from('user_profiles')
-      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at, employee:employee_master(employee_name, department:department_master!employee_master_department_id_fkey(department_name))')
+      .select('user_id, employee_id, email, role, account_status, must_change_password, approved_at, created_at')
       .eq('user_id', nextSession.user.id)
       .maybeSingle();
+    let nextProfile = error ? null : data as UserProfile | null;
+    if (nextProfile?.employee_id) {
+      const { data: employee } = await supabase
+        .from('employee_master')
+        .select('employee_name, department:department_master!employee_master_department_id_fkey(department_name)')
+        .eq('employee_id', nextProfile.employee_id)
+        .maybeSingle();
+      if (employee) nextProfile = { ...nextProfile, employee: {
+        employee_name: employee.employee_name,
+        department: Array.isArray(employee.department) ? employee.department[0] ?? null : employee.department,
+      } };
+    }
     if (requestId !== profileRequestIdRef.current || currentUserIdRef.current !== requestedUserId) return;
-    if (!error || blockUi) setProfile(error ? null : data as UserProfile | null);
+    if (!error || blockUi) setProfile(nextProfile);
     // A later, non-blocking auth event can supersede the initial blocking
     // request. The latest request must always release the route-level loader.
     setIsLoading(false);
@@ -169,7 +181,7 @@ function App() {
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <Routes>
         <Route path="/" element={<Navigate to={session ? '/dashboard' : '/login'} replace />} />
-        <Route path="/login" element={<LoginRoute session={session} profile={profile} />} />
+        <Route path="/login" element={<LoginRoute session={session} isLoading={isLoading} />} />
         <Route element={<ProtectedRoute session={session} profile={profile} isLoading={isLoading} />}>
           <Route path="/change-password" element={<InitialPasswordChangePage onComplete={() => loadProfile(session, true)} />} />
           <Route element={<PortalLayout profile={profile!} onSignOut={signOut} />}>
@@ -238,11 +250,12 @@ function ProtectedRoute({ session, profile, isLoading }: { session: Session | nu
   return <Outlet />;
 }
 
-function LoginRoute({ session, profile }: { session: Session | null; profile: UserProfile | null }) {
+function LoginRoute({ session, isLoading }: { session: Session | null; isLoading: boolean }) {
   const location = useLocation();
   const adminAccessDenied = Boolean((location.state as { adminAccessDenied?: boolean } | null)?.adminAccessDenied);
   const destination = new URLSearchParams(location.search).get('destination') === 'admin-console' ? '/admin-console' : '/dashboard';
-  if (session && profile?.account_status === 'active' && !adminAccessDenied) return <Navigate to={destination} replace />;
+  if (isLoading) return <main className="state-screen"><div className="state-card"><span className="loading-mark" /><h1>アカウント情報を確認しています</h1><p>しばらくお待ちください。</p></div></main>;
+  if (session) return <Navigate to={adminAccessDenied ? '/dashboard' : destination} replace />;
   return <AuthPage adminAccessDenied={adminAccessDenied} />;
 }
 
