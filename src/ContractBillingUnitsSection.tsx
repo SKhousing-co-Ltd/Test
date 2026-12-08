@@ -8,7 +8,7 @@ type BillingUnit = { id: string; name: string; memberIds: string[] };
 const newId = () => crypto.randomUUID();
 const labelOf = (row: ContractUnit) => [row.unit?.floor_label, row.unit?.unit_name || row.unit?.unit_code].filter(Boolean).join(' ') || '区画名なし';
 
-export function ContractBillingUnitsSection({ leaseContractId, propertyId, canEdit, onEnabledChange }: { leaseContractId: string; propertyId: string; canEdit: boolean; onEnabledChange?: (enabled: boolean) => void }) {
+export function ContractBillingUnitsSection({ leaseContractId, propertyId, canEdit, showUtilityPrices = true, onEnabledChange }: { leaseContractId: string; propertyId: string; canEdit: boolean; showUtilityPrices?: boolean; onEnabledChange?: (enabled: boolean) => void }) {
   const [contractUnits, setContractUnits] = useState<ContractUnit[]>([]);
   const [billingUnits, setBillingUnits] = useState<BillingUnit[]>([]);
   const [enabled, setEnabled] = useState(false);
@@ -75,7 +75,6 @@ export function ContractBillingUnitsSection({ leaseContractId, propertyId, canEd
 
   if (loading) return <p className="contract-information-empty">請求区画を読み込み中…</p>;
   return <section className="contract-billing-units">
-    <div className="contract-information-section-heading"><div><h3>請求区画</h3><p>同一契約の区画を、公共料金の請求上の区画に分けます。</p></div></div>
     {error && <p className="contract-information-notice">{error}</p>}
     <label className="billing-terms-check"><input type="checkbox" checked={enabled} disabled={!canEdit || saving || contractUnits.length === 0} onChange={(event) => { const checked = event.target.checked; setEnabled(checked); onEnabledChange?.(checked); if (checked && billingUnits.length === 0) { const midpoint = Math.ceil(contractUnits.length / 2); const first = contractUnits.slice(0, midpoint).map((row) => row.lease_contract_unit_id); const second = contractUnits.length === 1 ? first : contractUnits.slice(midpoint).map((row) => row.lease_contract_unit_id); setBillingUnits([{ id: newId(), name: '', memberIds: first }, { id: newId(), name: '', memberIds: second }]); } }} />請求区画を分ける</label>
     {enabled && <div className="contract-billing-unit-list">
@@ -83,7 +82,7 @@ export function ContractBillingUnitsSection({ leaseContractId, propertyId, canEd
         <label>請求区画名<input value={row.name} disabled={!canEdit || saving} placeholder={`請求区画 ${index + 1}`} onChange={(event) => setBillingUnits((current) => current.map((item) => item.id === row.id ? { ...item, name: event.target.value } : item))} /></label>
         <div>{contractUnits.map((unit) => <label key={unit.lease_contract_unit_id} className="billing-terms-check"><input type="checkbox" checked={row.memberIds.includes(unit.lease_contract_unit_id)} disabled={!canEdit || saving} onChange={(event) => toggleMember(row.id, unit.lease_contract_unit_id, event.target.checked)} />{labelOf(unit)}</label>)}</div>
         {billingUnits.length > 2 && <button type="button" className="text-button" disabled={!canEdit || saving} onClick={() => setBillingUnits((current) => current.filter((item) => item.id !== row.id))}>削除</button>}
-        <ContractUtilityPricesSection billingUnitId={row.id} fallbackLeaseContractUnitId={row.memberIds[0]} propertyId={propertyId} canEdit={canEdit} />
+        {showUtilityPrices && <ContractUtilityPricesSection billingUnitId={row.id} fallbackLeaseContractUnitId={row.memberIds[0]} propertyId={propertyId} canEdit={canEdit} />}
       </div>)}
       <button type="button" className="text-button" disabled={!canEdit || saving} onClick={() => setBillingUnits((current) => [...current, { id: newId(), name: '', memberIds: [] }])}>請求区画を追加</button>
     </div>}

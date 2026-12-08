@@ -59,7 +59,6 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
   const [billingError, setBillingError] = useState('');
   const [savingBillingTerms, setSavingBillingTerms] = useState(false);
   const [billingUnitsEnabled, setBillingUnitsEnabled] = useState(false);
-  const [mainContractId, setMainContractId] = useState('');
   const [crossBillingDraft, setCrossBillingDraft] = useState(false);
   const [mainContractOptions, setMainContractOptions] = useState<Array<{ id: string; label: string }>>([]);
   const [savingMainContract, setSavingMainContract] = useState(false);
@@ -208,7 +207,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
 
   useEffect(() => {
     const source = detail?.contract;
-    if (!source?.lease_contract_id || !supabase) { setMainContractId(''); setCrossBillingDraft(false); setMainContractOptions([]); return; }
+    if (!source?.lease_contract_id || !supabase) { setCrossBillingDraft(false); setMainContractOptions([]); return; }
     const client = supabase;
     let cancelled = false;
     const load = async () => {
@@ -228,7 +227,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
           break;
         }
       }
-      if (!cancelled) { setMainContractId(link.data?.main_lease_contract_id ?? ''); setCrossBillingDraft(Boolean(link.data?.main_lease_contract_id)); setMainContractOptions(options); }
+      if (!cancelled) { setCrossBillingDraft(Boolean(link.data?.main_lease_contract_id)); setMainContractOptions(options); }
     };
     void load().catch((reason) => { if (!cancelled) setBillingError(reason instanceof Error ? reason.message : '主契約を読み込めませんでした'); });
     return () => { cancelled = true; };
@@ -242,7 +241,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
     });
     setSavingMainContract(false);
     if (saveError) setBillingError(`主契約への請求紐づけを保存できませんでした: ${saveError.message}`);
-    else { setMainContractId(id); setCrossBillingDraft(Boolean(id)); }
+    else setCrossBillingDraft(Boolean(id));
   };
 
   const updateBillingTerms = async (patch: Partial<BillingTerms>) => {
@@ -297,7 +296,9 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
 
   const selectedProperty = properties.find((property) => property.propertyId === propertyId);
   const contract = detail?.contract;
-  const isParkingContract = rows.find((row) => row.lease_contract_unit_id === selectedLeaseContractUnitId)?.unit_type === 'parking';
+  const selectedUnitType = normalizeProductCategory(detail?.contract_units.find((unit) => unit.lease_contract_unit_id === selectedLeaseContractUnitId)?.unit_type ?? contract?.unit_type ?? rows.find((row) => row.lease_contract_unit_id === selectedLeaseContractUnitId)?.unit_type);
+  const isParkingContract = selectedUnitType === 'parking' || Boolean(detail?.contract_units.some((unit) => normalizeProductCategory(unit.unit_type) === 'parking'));
+  const isParkingOrBicycleContract = selectedUnitType === 'parking' || selectedUnitType === 'bicycle_parking';
 
   return <section className="contract-information-page">
     <div className="contract-information-heading">
@@ -424,36 +425,25 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
                   </select>
                 </>}
               </div>
-              {terms.is_annual_billing && <small className="billing-terms-preview">請求月に月額×12で請求し、それ以外の月は0円で請求します（明細項目1は空白）。</small>}
             </div>
             <div className="billing-terms-field">
               <label className="billing-terms-label" htmlFor="move-out-proration">解約月の日割り</label>
               <select id="move-out-proration" value={additionalBillingTerms.prorate_on_move_out ? 'yes' : 'no'} disabled={disabled} onChange={(event) => void updateAdditionalBillingTerms({ prorate_on_move_out: event.target.value === 'yes' })}>
                 <option value="no">しない</option><option value="yes">する</option>
               </select>
-              <small className="billing-terms-preview">{additionalBillingTerms.prorate_on_move_out ? '解約日までの固定費を日割り計算します。' : '解約日が含まれる月の末日まで固定費を請求します。'}</small>
             </div>
             {isParkingContract && <div className="billing-terms-field">
               <label className="billing-terms-label" htmlFor="garage-certificate-fee">車庫証明発行手数料（税抜）</label>
               <div className="billing-terms-controls"><input id="garage-certificate-fee" type="number" min="0" step="1" value={garageFeeDraft} disabled={disabled} onChange={(event) => setGarageFeeDraft(event.target.value)} onBlur={() => { const fee = Number(garageFeeDraft); if (!garageFeeDraft || !Number.isFinite(fee) || fee < 0) { setBillingError('車庫証明発行手数料は0円以上の金額を入力してください。'); setGarageFeeDraft(String(additionalBillingTerms.garage_certificate_fee_amount)); return; } if (fee !== additionalBillingTerms.garage_certificate_fee_amount) void updateAdditionalBillingTerms({ garage_certificate_fee_amount: fee }); }} />円</div>
-              <small className="billing-terms-preview">車庫証明を請求するときに使用します。</small>
             </div>}
           </div>;
         })()}
 
-        <div className="billing-terms-subheading"><h4>他ビルの主契約と請求を紐づける</h4></div>
-        <p className="contract-information-notice muted">この契約の請求書を、同じテナントの別ビルにある主契約の請求書へまとめます。</p>
-        <label className="billing-terms-check"><input type="checkbox" checked={crossBillingDraft} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => { if (event.target.checked) setCrossBillingDraft(true); else void updateMainContract(''); }} />他ビルの主契約と一緒に請求する</label>
-        {crossBillingDraft && <label className="billing-terms-field">主契約ビル・契約
-            <select value={mainContractId} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => void updateMainContract(event.target.value)}>
-              <option value="">主契約を選択してください</option>
-              {mainContractOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-            </select>
-          </label>}
+        <label className="billing-terms-check"><input type="checkbox" checked={crossBillingDraft} disabled={!canEditBillingTerms || savingMainContract} onChange={(event) => { if (!event.target.checked) { void updateMainContract(''); return; } if (mainContractOptions.length === 1) void updateMainContract(mainContractOptions[0].id); else setBillingError(mainContractOptions.length ? '主契約の候補が複数あるため、この画面では自動で紐づけできません。' : '紐づけられる他ビルの主契約がありません。'); }} />他ビルの主契約と一緒に請求する</label>
 
-        <ContractBillingUnitsSection leaseContractId={contract.lease_contract_id} propertyId={propertyId} canEdit={canEditBillingTerms} onEnabledChange={setBillingUnitsEnabled} />
+        <ContractBillingUnitsSection leaseContractId={contract.lease_contract_id} propertyId={propertyId} canEdit={canEditBillingTerms} showUtilityPrices={!isParkingOrBicycleContract} onEnabledChange={setBillingUnitsEnabled} />
         </div>
-        {!billingUnitsEnabled && selectedLeaseContractUnitId && propertyId && <ContractUtilityPricesSection leaseContractUnitId={selectedLeaseContractUnitId} propertyId={propertyId} canEdit={canEditBillingTerms} />}
+        {!isParkingOrBicycleContract && !billingUnitsEnabled && selectedLeaseContractUnitId && propertyId && <ContractUtilityPricesSection leaseContractUnitId={selectedLeaseContractUnitId} propertyId={propertyId} canEdit={canEditBillingTerms} />}
       </>}
       </div>
     </Dialog>}

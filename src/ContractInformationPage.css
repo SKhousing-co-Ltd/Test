@@ -67,9 +67,8 @@
 .contract-billing-conditions { display: grid; gap: 14px; padding: 16px; background: #fff; }
 .billing-terms-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .billing-terms-field { min-width: 0; padding: 14px; border: 1px solid #e0e7f0; border-radius: 8px; background: #f9fbfd; }
-.billing-terms-field > select, .billing-terms-field input[type="number"] { min-height: 34px; border: 1px solid #cbd6e2; border-radius: 5px; padding: 5px 8px; background: #fff; color: #263851; font: inherit; }
+.contract-billing-conditions select, .contract-billing-conditions input[type="number"] { min-height: 34px; border: 1px solid #cbd6e2; border-radius: 5px; padding: 5px 8px; background: #fff; color: #263851; font: inherit; font-size: 13px; }
 .billing-terms-field input[type="number"] { width: 140px; }
-.billing-terms-subheading h4 { margin: 0; color: #33465f; font-size: 13px; }
 .billing-terms-label { display: block; margin-bottom: 6px; color: #64748b; font-size: 11px; }
 .utility-price-table input[type="number"] { width: 110px; }
 .utility-contract-group + .utility-contract-group { margin-top: 22px; }
