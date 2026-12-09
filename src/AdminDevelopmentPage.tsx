@@ -9,6 +9,7 @@ const features = [
   { key: 'security-cards', title: 'セキュリティカード発注管理', description: '発注履歴と物件別の請求単価を管理します。', path: '/admin/development/security-cards' },
   { key: 'vending-machines', title: '自販機管理', description: 'ビル別に会社・台数・料率を登録し、月次フィーと入金を照合します。', path: '/admin/development/vending-machines' },
   { key: 'utility-trends', title: '公共料金推移', description: '確定済みの検針金額と使用量を月別に確認します。', path: '/admin/development/utility-trends' },
+  { key: 'utility-balance', title: '公共料金収支', description: 'ビル別・費目別の金額と使用量を、発生ベースと請求ベースで確認します。', path: '/admin/development/utility-balance' },
 ] as const;
 
 export function AdminDevelopmentHomePage() {

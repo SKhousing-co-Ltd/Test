@@ -1,4 +1,11 @@
 .admin-console-shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh;background:#07152f;color:#eaf2fb}
+.admin-console-pin{display:grid;width:30px;height:30px;place-items:center;align-self:flex-end;margin-bottom:12px;border:1px solid #b8c9d9;border-radius:6px;background:#e7eff7;color:#315b80;cursor:pointer;font-size:15px}
+.admin-console-pin span{transition:transform .18s ease,opacity .18s ease}
+.admin-console-pin.is-unpinned span{opacity:.52;transform:rotate(-45deg)}
+.admin-sidebar-unpinned{grid-template-columns:minmax(0,1fr)}
+.admin-sidebar-unpinned .admin-console-sidebar{position:fixed;z-index:30;inset:0 auto 0 0;width:248px;overflow-y:auto;box-shadow:4px 0 16px rgb(0 10 27 / 24%);transform:translateX(calc(-100% + 13px));transition:transform .18s ease}
+.admin-sidebar-unpinned .admin-console-sidebar:hover,.admin-sidebar-unpinned .admin-console-sidebar:focus-within{transform:translateX(0)}
+.admin-console-content:has(.utility-balance-page){width:100%;max-width:none;padding:22px 20px 40px}
 .admin-console-sidebar{position:sticky;top:0;display:flex;height:100vh;flex-direction:column;padding:23px 15px 16px;background:#f4f7fb;color:#243a52}
 .admin-console-brand{display:flex;align-items:center;gap:10px;padding:0 11px 28px;color:#20364e;font-size:14px;font-weight:700;letter-spacing:.085em}
 .admin-console-brand-mark{display:grid;width:31px;height:31px;place-items:center;border-radius:8px;background:linear-gradient(145deg,#50d0c1,#2872bb);color:#fff;font-size:17px;letter-spacing:0}
@@ -63,3 +70,4 @@
 .admin-console-info>span{color:#86d5d1;font-weight:700}
 @media(max-width:1050px){.admin-console-shell{grid-template-columns:218px minmax(0,1fr)}.admin-console-content{padding:26px 24px 42px}.admin-console-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.admin-console-shell{display:block}.admin-console-sidebar{position:relative;height:auto;padding:13px}.admin-console-brand{padding:0 7px 12px}.admin-console-nav-label{display:none}.admin-console-nav{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:0}.admin-console-nav-item{min-height:36px;padding:0 8px;font-size:10px}.admin-console-nav-item>span{width:16px}.admin-console-sidebar-footer{grid-template-columns:1fr auto;align-items:center;gap:9px;margin-top:12px;padding:10px 4px 0}.admin-console-portal-link{grid-column:1/-1}.admin-console-user{grid-column:1}.admin-console-logout{grid-column:2;grid-row:2;width:auto}.admin-console-topbar{height:50px;padding:0 14px}.admin-console-content{padding:22px 14px 35px}.admin-console-page-heading h1{font-size:21px}.admin-console-welcome{padding:17px}.admin-console-summary{padding:0}.admin-console-cards{grid-template-columns:1fr}.admin-console-card{min-height:126px}}
+@media(max-width:700px){.admin-console-pin{display:none}.admin-sidebar-unpinned .admin-console-sidebar{position:relative;inset:auto;width:auto;transform:none;box-shadow:none}.admin-console-content:has(.utility-balance-page){padding:18px 12px 30px}}

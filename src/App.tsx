@@ -14,6 +14,8 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { contractCapabilitiesForRole, type AccountRole } from './lib/contract-capabilities';
 import { AdminConsoleHomePage, AdminConsoleLayout } from './AdminConsolePage';
 import { AdminDevelopmentHomePage, AdminDevelopmentFeaturePage } from './AdminDevelopmentPage';
+import { AccountingCodesPage } from './AccountingCodesPage';
+import { UtilityBalancePage } from './UtilityBalancePage';
 import { AdminOperationalRecordsPage } from './AdminOperationalRecordsPage';
 import { DepositManagementPage } from './DepositManagementPage';
 import { GuaranteeFeeManagementPage } from './GuaranteeFeeManagementPage';
@@ -211,6 +213,8 @@ function App() {
             <Route path="/admin-console" element={<AdminConsoleHomePage role={profile?.role ?? 'user'} />} />
             <Route path="/admin/appsuite-request-routing" element={<AppsuiteRequestRoutingPage />} />
             <Route path="/admin/development" element={<AdminDevelopmentHomePage />} />
+            <Route path="/admin/accounting-codes" element={<AccountingCodesPage />} />
+            <Route path="/admin/development/utility-balance" element={<UtilityBalancePage />} />
             <Route path="/admin/development/deposits" element={<DepositManagementPage />} />
             <Route path="/admin/development/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
             <Route path="/admin/development/brokerage-fees" element={<AdminDevelopmentFeaturePage feature="brokerage-fees" />} />
