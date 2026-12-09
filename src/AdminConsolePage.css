@@ -5,7 +5,7 @@
 .admin-sidebar-unpinned{grid-template-columns:minmax(0,1fr)}
 .admin-sidebar-unpinned .admin-console-sidebar{position:fixed;z-index:30;inset:0 auto 0 0;width:248px;overflow-y:auto;box-shadow:4px 0 16px rgb(0 10 27 / 24%);transform:translateX(calc(-100% + 13px));transition:transform .18s ease}
 .admin-sidebar-unpinned .admin-console-sidebar:hover,.admin-sidebar-unpinned .admin-console-sidebar:focus-within{transform:translateX(0)}
-.admin-console-content:has(.utility-balance-page){width:min(100%,1540px);max-width:1540px;padding:24px 30px 40px}
+.admin-console-content:has(.utility-balance-page){width:min(100%,1640px);max-width:1640px;padding:24px 24px 40px}
 .admin-console-sidebar{position:sticky;top:0;display:flex;height:100vh;flex-direction:column;padding:23px 15px 16px;background:#f4f7fb;color:#243a52}
 .admin-console-brand{display:flex;align-items:center;gap:10px;padding:0 11px 28px;color:#20364e;font-size:14px;font-weight:700;letter-spacing:.085em}
 .admin-console-brand-mark{display:grid;width:31px;height:31px;place-items:center;border-radius:8px;background:linear-gradient(145deg,#50d0c1,#2872bb);color:#fff;font-size:17px;letter-spacing:0}
