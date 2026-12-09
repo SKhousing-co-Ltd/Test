@@ -11,6 +11,7 @@
 .managed-billing-settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .managed-billing-settings label{display:grid;gap:7px;font-size:13px;font-weight:700}
 .managed-billing-settings input{width:100%;min-width:0;box-sizing:border-box;padding:10px;border:1px solid #a6b6c7;border-radius:6px;background:#fff;color:#15263a;font:inherit}
+.managed-billing-settings label small{min-height:1.4em;color:#a8d8e3;font-size:12px;font-weight:500}
 .managed-billing-settings footer{display:flex;justify-content:flex-end;gap:10px;margin-top:24px}
 .managed-billing-settings footer button.secondary{border:1px solid #7392af;background:transparent}
 .managed-billing-settings .managed-billing-message{margin-top:14px;color:#ffb0ad}
