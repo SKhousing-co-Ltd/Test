@@ -4,14 +4,14 @@
 .operational-garage-modal{width:min(900px,100%)}
 .operational-garage-modal .operational-form-grid select{min-height:38px;padding:7px;border:1px solid #b9c9d3;border-radius:5px;background:#fff}
 .operational-garage-items{display:grid;gap:12px;margin-top:20px}
-.operational-garage-items-heading,.operational-garage-item-title{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.operational-garage-items-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .operational-garage-items-heading h3{margin:0;font-size:16px}
-.operational-garage-items-heading button,.operational-garage-item-title button{padding:7px 11px;border:1px solid #b9c9d3;border-radius:5px;background:#fff;color:#22659f;cursor:pointer}
-.operational-garage-item{padding:15px;border:1px solid #d4e0ea;border-radius:8px;background:#f5f9fc}
-.operational-garage-item-title{margin-bottom:12px}
-.operational-garage-contract{grid-column:1/-1}
-.operational-garage-fee{display:flex;flex-direction:column;justify-content:end;gap:7px;font-size:13px}
-.operational-garage-fee strong{font-size:14px}
+.operational-garage-items-heading button,.operational-garage-remove{padding:7px 11px;border:1px solid #b9c9d3;border-radius:5px;background:#fff;color:#22659f;cursor:pointer}
+.operational-garage-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;align-items:end;gap:12px;padding:12px 15px;border:1px solid #d4e0ea;border-radius:8px;background:#f5f9fc}
+.operational-garage-row label{display:grid;min-width:0;gap:6px;font-size:13px;font-weight:700}
+.operational-garage-row input,.operational-garage-row select{width:100%;min-height:38px;padding:7px;border:1px solid #b9c9d3;border-radius:5px;background:#fff}
+.operational-garage-remove{height:38px}
 .operational-garage-notes{grid-column:1/-1;margin-top:16px}
 .operational-garage-total{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:20px;padding:15px;border-radius:8px;background:#e7f1f9}
 .operational-garage-total strong{font-size:17px}
+@media(max-width:650px){.operational-garage-row{grid-template-columns:1fr}.operational-garage-remove{justify-self:start}}
