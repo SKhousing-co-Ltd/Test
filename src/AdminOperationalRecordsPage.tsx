@@ -68,7 +68,13 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
       const { data, error: listError } = await supabase.rpc('parking_list_at_date', { p_property_id: garageDraft.asset_id, p_as_of_date: garageDraft.issued_on });
       if (listError) throw listError;
       const rows = (data ?? []) as Array<{ space_status: string; lease_contract_id: string | null; unit_id: string; parking_type_name: string | null; space_number: string; tenant_name: string | null; vehicle_model: string | null; registration_number: string | null; chassis_number: string | null }>;
-      const occupied = rows.filter((row) => row.space_status === 'occupied' && row.lease_contract_id);
+      const occupiedRows = rows.filter((row) => row.space_status === 'occupied' && row.lease_contract_id);
+      const parkingUnits = occupiedRows.length
+        ? await supabase.from('unit_master').select('unit_id').eq('unit_type', 'parking').in('unit_id', [...new Set(occupiedRows.map((row) => row.unit_id))])
+        : { data: [], error: null };
+      if (parkingUnits.error) throw parkingUnits.error;
+      const parkingUnitIds = new Set((parkingUnits.data ?? []).map((row) => row.unit_id));
+      const occupied = occupiedRows.filter((row) => parkingUnitIds.has(row.unit_id));
       const ids = [...new Set(occupied.map((row) => row.lease_contract_id!))];
       const fees = ids.length ? await supabase.from('lease_contract').select('lease_contract_id,garage_certificate_fee_amount').in('lease_contract_id', ids) : { data: [], error: null };
       if (fees.error) throw fees.error;
