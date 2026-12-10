@@ -9,6 +9,7 @@ type EditorProps = {
   rentTerms: LeaseContractUnitTerm[];
   onCancel: () => void;
   onApplied: () => Promise<void>;
+  changeRequest?: { changeRequestId: string; rowVersion: number };
 };
 
 type RentScheduleChange = {
@@ -106,7 +107,7 @@ function dateLabel(value: string | null): string {
   return value ? new Date(`${value}T00:00:00`).toLocaleDateString('ja-JP') : '無期限';
 }
 
-export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, onApplied }: EditorProps) {
+export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, onApplied, changeRequest }: EditorProps) {
   const [form, setForm] = useState<FormState>(() => initialForm(contract));
   const [reason, setReason] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -241,7 +242,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
     if (shouldOpen && !otherApprovalsLoaded) void loadOtherContractApprovals();
   };
 
-  useEffect(() => { void loadApprovalCandidates(); }, [contract.lease_contract_id]);
+  useEffect(() => { if (!changeRequest) void loadApprovalCandidates(); }, [contract.lease_contract_id, Boolean(changeRequest)]);
 
   const saveApprovalLinks = async () => {
     if (!supabase || !approvalLinksChanged) return;
@@ -267,7 +268,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
     const tenantId = contractChanges.tenant_id as string | null | undefined;
     delete contractChanges.tenant_id;
     const unitType = diffs.find(({ field }) => field.key === 'unit_type')?.after as ProductCategory | null | undefined;
-    const { error: saveError } = await supabase.rpc('apply_rent_roll_contract_edit_with_terms_and_identity', {
+    const rpcArgs = {
       p_lease_contract_unit_id: contract.lease_contract_unit_id,
       p_expected_contract_row_version: contract.contract_row_version,
       p_expected_contract_unit_row_version: contract.contract_unit_row_version,
@@ -279,7 +280,14 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
       p_expected_unit_row_version: contract.unit_row_version,
       p_reason: reason.trim(),
       p_as_of_date: asOfDate,
-    });
+    };
+    const { error: saveError } = changeRequest
+      ? await supabase.rpc('apply_change_request_contract_edit', {
+        p_change_request_id: changeRequest.changeRequestId,
+        p_expected_request_row_version: changeRequest.rowVersion,
+        ...rpcArgs,
+      })
+      : await supabase.rpc('apply_rent_roll_contract_edit_with_terms_and_identity', rpcArgs);
     setSaving(false);
     if (saveError) { setError(`契約を更新できませんでした: ${saveError.message}`); return; }
     await onApplied();
@@ -330,8 +338,8 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
   </section>;
 
   if (confirming) return <section className="contract-editor">
-    {rentScheduleEditor}
-    <div className="contract-detail-section-heading"><div><h3>変更内容を確認</h3><p>保存すると対応依頼と監査ログを作成し、契約へ反映します。</p></div></div>
+    {!changeRequest && rentScheduleEditor}
+    <div className="contract-detail-section-heading"><div><h3>変更内容を確認</h3><p>{changeRequest ? '確定すると契約を更新し、この対応依頼を完了します。' : '保存すると対応依頼と監査ログを作成し、契約へ反映します。'}</p></div></div>
     <div className="contract-editor-diff"><div className="heading"><span>項目</span><span>変更前</span><span>変更後</span></div>
       {diffs.map(({ field, before, after }) => <div key={field.key}><strong>{field.label}</strong><span>{display(before)}</span><span>{display(after)}</span></div>)}
     </div>
@@ -341,8 +349,8 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
   </section>;
 
   return <section className="contract-editor">
-    <div className="contract-detail-section-heading"><div><h3>主契約を編集</h3><p>「契約開始日・終了日」は同一契約の全区画に共通する期間です。「区画利用開始日・終了日」は、この画面で選択した区画だけの利用期間です。</p><p>駐車場代はここでは編集せず、駐車場台帳から独立して管理します。</p></div></div>
-    {rentScheduleEditor}
+    <div className="contract-detail-section-heading"><div><h3>{changeRequest ? '契約レコードを変更' : '主契約を編集'}</h3><p>「契約開始日・終了日」は同一契約の全区画に共通する期間です。「区画利用開始日・終了日」は、この画面で選択した区画だけの利用期間です。</p><p>駐車場代はここでは編集せず、駐車場台帳から独立して管理します。</p></div></div>
+    {!changeRequest && rentScheduleEditor}
     <div className="contract-editor-grid">{visibleFields.map((field) => <label key={field.key}>{field.label}{field.key === 'tenant_id'
       ? <><input value={tenantQuery} onChange={(event) => void searchTenants(event.target.value)} placeholder="テナント名・コードで検索" /><select value={form.tenant_id} onChange={(event) => setForm({ ...form, tenant_id: event.target.value })}><option value="">選択してください</option>{form.tenant_id && !tenantOptions.some((tenant) => tenant.tenant_id === form.tenant_id) && <option value={form.tenant_id}>{contract.tenant_name}（{contract.external_tenant_code || 'コード未設定'}）</option>}{tenantOptions.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}（{tenant.external_tenant_code || 'コード未設定'}）</option>)}</select></>
       : field.key === 'unit_type' ? <select value={form.unit_type} onChange={(event) => setForm({ ...form, unit_type: event.target.value })}>{productCategories.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}</select>
@@ -350,10 +358,10 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
       ? <textarea value={form[field.key]} onChange={(event) => setForm({ ...form, [field.key]: event.target.value })} />
       : field.type === 'select' ? <select value={form[field.key]} onChange={(event) => {
         const leaseTerm = event.target.value;
-        setForm({ ...form, lease_term_type: leaseTerm, ...(leaseTerm === 'ordinary' ? { contract_end_date: '' } : { renewal_due_date: '' }) });
+        setForm({ ...form, lease_term_type: leaseTerm, ...(leaseTerm === 'fixed_term' ? { renewal_due_date: '' } : {}) });
       }}><option value="">選択してください</option><option value="ordinary">普通賃貸借</option><option value="fixed_term">定期賃貸借</option></select>
       : <input type={field.type ?? 'text'} min={field.type === 'number' ? '0' : undefined} step={field.key === 'leased_area_sqm' ? '0.01' : field.type === 'number' ? '1' : undefined} value={form[field.key]} onChange={(event) => setForm({ ...form, [field.key]: event.target.value })} />}</label>)}</div>
-    <section className="contract-approval-links">
+    {!changeRequest && <section className="contract-approval-links">
       <div className="contract-detail-section-heading"><div><h3>運用開始前の決裁済み稟議との紐づけ</h3><p>{contract.property_name}の未処理稟議を表示しています。階情報を照合できた稟議を先頭に表示し、複数選択できます。</p></div></div>
       <div className="contract-approval-toolbar"><input value={approvalQuery} onChange={(event) => setApprovalQuery(event.target.value)} placeholder="稟議番号・テナント・階・区画・稟議種別で検索" /><span>{filteredApprovalCandidates.length}件</span></div>
       <div className="contract-approval-actions"><button type="button" className="secondary-button" onClick={toggleOtherContractApprovals} disabled={otherApprovalsLoading}>{otherApprovalsLoading ? '読み込み中…' : otherApprovalsOpen ? '他契約の稟議を閉じる' : '他契約に紐づく稟議を参照'}</button></div>

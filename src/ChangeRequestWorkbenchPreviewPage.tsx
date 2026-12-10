@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useSearchParams } from 'react-router-dom';
+import { ChangeRequestContractEditCard } from './ChangeRequestContractEditCard';
 import type { AccountRole } from './lib/contract-capabilities';
 import { supabase } from './lib/supabase';
 import './change-request-workbench-preview.css';
@@ -54,7 +56,7 @@ const CHANGE_AMOUNT_FIELDS = ['monthly_rent_amount', 'monthly_common_charge_amou
 const CHANGE_DATE_FIELDS = ['contract_start_date', 'contract_end_date'];
 const categoryOf = (request: RequestRow): Category => {
   if (request.request_type === 'contract_create') return 'new_contract';
-  if (request.request_type === 'contract_update') return 'change';
+  if (request.request_type === 'contract_update' || request.request_type === 'contract_term_type_confirmation') return 'change';
   if (request.request_type === 'contract_terminate' || request.request_type === 'contract_cancellation_review') return 'termination';
   if (request.classification_category === 'new_contract') return 'new_contract';
   if (request.classification_category === 'change') return 'change';
@@ -138,6 +140,8 @@ function ContractDropdown({ value, options, onChange, placeholder, disabled = fa
 }
 
 export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkContractId = searchParams.get('contract');
   const [requests, setRequests] = useState<RequestRow[]>([]);
   const [requestCounts, setRequestCounts] = useState({ active: 0, completed: 0 });
   const [properties, setProperties] = useState<PropertyRow[]>([]);
@@ -182,7 +186,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
   const [terminationSearch, setTerminationSearch] = useState('');
   const [terminationSelectedUnitIds, setTerminationSelectedUnitIds] = useState<string[]>([]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (ignoreContractDeepLink = false) => {
     if (!supabase) { setError('Supabaseの接続設定がありません。'); setLoading(false); return; }
     setLoading(true); setError('');
     const { data: { user: currentUser } } = await supabase.auth.getUser();
@@ -194,7 +198,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     if (role === 'user') {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError('ログイン利用者を確認できません。'); setLoading(false); return; }
-      activeQuery = activeQuery.eq('assigned_to', user.id);
+      activeQuery = activeQuery.or(`assigned_to.eq.${user.id},and(request_type.eq.contract_term_type_confirmation,assigned_to.is.null)`);
       completedQuery = completedQuery.eq('assigned_to', user.id);
       completedCountQuery = completedCountQuery.eq('assigned_to', user.id);
     }
@@ -256,10 +260,18 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
       setRequestCounts({ active: openRows.length, completed: (completedCountResult.count ?? 0) + contractLinkedRows.length });
       setRequests(rows); setProperties(propertyResult.data ?? []); setTenants(tenantResult.data ?? []);
       setUnits(unitResult.data ?? []); setContracts((contractResult.data ?? []) as unknown as ContractRow[]); setContractUnits(contractUnitResult.data ?? []);
-      setSelectedId((current) => rows.some((row) => row.change_request_id === current) ? current : rows[0]?.change_request_id ?? '');
+      if (deepLinkContractId && !ignoreContractDeepLink) {
+        setSource('other');
+        setCategory('change');
+        const targetRequest = rows.find((row) => row.lease_contract_id === deepLinkContractId && row.request_type === 'contract_term_type_confirmation');
+        setSelectedId(targetRequest?.change_request_id ?? '');
+        if (!targetRequest) setError('対象契約の未完了な契約形態確認依頼が見つかりません。依頼一覧を更新してください。');
+      } else {
+        setSelectedId((current) => rows.some((row) => row.change_request_id === current) ? current : rows[0]?.change_request_id ?? '');
+      }
     }
     setLoading(false);
-  }, [role, showCompleted]);
+  }, [role, showCompleted, deepLinkContractId]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
@@ -479,10 +491,11 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     <main className="cr-preview-layout"><aside className="cr-preview-list" style={listPaneHeight ? { height: `${listPaneHeight}px` } : undefined}><div className="cr-preview-list-head"><strong>依頼一覧</strong><div className="cr-preview-count-tabs" aria-label="完了状態"><button type="button" className={!showCompleted ? 'active' : ''} aria-pressed={!showCompleted} onClick={() => setShowCompleted(false)}><span>未完了</span><b>{requestCounts.active}</b></button><button type="button" className={showCompleted ? 'active' : ''} aria-pressed={showCompleted} onClick={() => setShowCompleted(true)}><span>完了</span><b>{requestCounts.completed}</b></button></div></div>{loading ? <p className="cr-preview-empty">読み込み中…</p> : filtered.length === 0 ? <p className="cr-preview-empty">該当する依頼はありません。</p> : filtered.map((request) => <button key={request.change_request_id} className={`cr-preview-request ${selected?.change_request_id === request.change_request_id ? 'selected' : ''}`} onClick={() => setSelectedId(request.change_request_id)}><span className="cr-preview-card-top"><b>{typeTitle[categoryOf(request)]}</b><time>{new Date(request.updated_at).toLocaleDateString('ja-JP')}</time></span><strong>{request.title}</strong><span>{propertyOf(request) || propertyFromNrrRoom(request, units, properties) || '—'} ・ {tenantOf(request) || '—'}</span><small>{request.source_record?.ringi_number || '—'}　/　{request.contractLinked ? '契約紐づけ済み' : request.status === 'open' ? '要確認' : request.status === 'in_review' ? '確認中' : request.status === 'on_hold' ? '保留' : request.status === 'applied' ? '完了' : request.status === 'excluded' ? '対象外' : request.status}</small></button>)}</aside>
       <section className="cr-preview-detail" ref={detailPaneRef}>{!selected ? <p className="cr-preview-empty">左側から対応依頼を選択してください。</p> : <>
         <header className="cr-preview-detail-head"><div><div className="cr-preview-tags"><span>{typeTitle[categoryOf(selected)]}</span><span>{selected.source_type === 'desknets' ? 'AppSuite' : 'AppSuite以外'}</span><span>{selected.contractLinked || selected.status === 'applied' ? '完了' : selected.status === 'excluded' ? '対象外' : '未完了'}</span>{selected.contractLinked && <span>契約紐づけ済み</span>}</div><h2>{selected.title}</h2><p>{selected.summary || '—'}</p></div></header>
+        {selected.request_type === 'contract_term_type_confirmation' && selected.source_type !== 'desknets' && selected.lease_contract_id && !selected.contractLinked && <ChangeRequestContractEditCard key={`${selected.change_request_id}:${selected.row_version}`} request={selected as RequestRow & { lease_contract_id: string }} contractUnits={contractUnits} onSaved={async () => { setNotice('契約レコードを更新し、対応依頼を完了しました。'); setSearchParams({}, { replace: true }); await load(true); }} />}
         {selected.contractLinked && <article className="cr-preview-card cr-preview-linked-note"><h3>契約紐づけ済み</h3><p>対象稟議は契約に紐づいているため、この画面では完了扱いです。</p></article>}
         <div className="cr-preview-detail-grid"><article className="cr-preview-card cr-preview-source-card"><div className="cr-preview-source-heading"><div><span className="cr-preview-source-kicker">&#20381;&#38972;&#20803;&#12487;&#12540;&#12479;</span><h3>&#20381;&#38972;&#20869;&#23481;</h3></div>{selected.source_record?.president_approval_status && <span className="cr-preview-approval">{selected.source_record.president_approval_status}</span>}</div><div className="cr-preview-source-facts"><div className="cr-preview-source-fact"><dt>&#31291;&#35696;&#30058;&#21495;</dt><dd>{selected.source_record?.app_id && selected.source_record.data_id && selected.source_record.ringi_number ? <a className="cr-preview-ringi-link" href={appsuiteRecordUrl(selected.source_record.app_id, selected.source_record.data_id)} target="_blank" rel="noreferrer" onClick={(event) => openAppsuiteRecord(event, appsuiteRecordUrl(selected.source_record!.app_id, selected.source_record!.data_id))}>{selected.source_record.ringi_number} &#8599;</a> : selected.source_record?.ringi_number || '\u2014'}</dd></div><div className="cr-preview-source-fact"><dt>&#29289;&#20214;&#21517;</dt><dd>{selectedPropertyName || '\u2014'}</dd></div><div className="cr-preview-source-fact"><dt>&#x5951;&#x7d04;&#x8005;&#x540d;</dt><dd>{tenantOf(selected) || '\u2014'}</dd></div>{SOURCE_FIELDS.map((field) => { const value = val(selected.source_payload, field); return value ? <div key={field} className={`cr-preview-source-fact ${field === '\u7533\u8acb\u5185\u5bb9' || field === '\u53d6\u4e0b\u7406\u7531' ? 'full' : ''}`}><dt>{field}</dt><dd className={field === '\u7533\u8acb\u5185\u5bb9' || field === '\u53d6\u4e0b\u7406\u7531' ? 'long-text' : ''}>{value}</dd></div> : null; })}</div></article>
           {selected.request_type === 'invoice_approval' ? <article className="cr-preview-card"><h3>請求書の承認</h3><p>対象月：{String(selected.source_payload.billing_month ?? '—')}　発行予定日：{String(selected.source_payload.issue_date ?? '—')}　請求書：{Array.isArray(selected.source_payload.invoice_keys) ? selected.source_payload.invoice_keys.length : 0}件</p><p>{selected.status === 'open' ? 'ビル担当承認者の確認待ち' : selected.status === 'in_review' ? '総務経理部上長の承認待ち' : selected.summary}</p>{['open', 'in_review'].includes(selected.status) && selected.assigned_to === currentUserId && <><label>承認・差戻しのコメント<textarea value={approvalNote} onChange={(event) => setApprovalNote(event.target.value)} /></label><div className="cr-preview-modal-actions"><button type="button" disabled={working || !approvalNote.trim()} onClick={() => void decideInvoiceApproval(false)}>差し戻す</button><button type="button" className="cr-preview-primary" disabled={working} onClick={() => void decideInvoiceApproval(true)}>{selected.status === 'open' ? '一次承認' : '最終承認'}</button></div></>}</article> : null}
-          {!selected.contractLinked && selected.request_type !== 'invoice_approval' && (selected.source_type !== 'desknets' || categoryOf(selected) === 'other') ? <article className="cr-preview-card"><h3>{selected.source_type === 'desknets' ? 'その他の申請' : 'AppSuite以外の依頼'}</h3><p>内容を確認し、必要な処理を手動で行ってから完了してください。</p><button className="cr-preview-primary cr-preview-manual-complete" onClick={() => setDialog(true)} disabled={working || selected.status === 'applied'}>確認して完了</button></article> : null}
+          {!selected.contractLinked && selected.request_type !== 'invoice_approval' && selected.request_type !== 'contract_term_type_confirmation' && (selected.source_type !== 'desknets' || categoryOf(selected) === 'other') ? <article className="cr-preview-card"><h3>{selected.source_type === 'desknets' ? 'その他の申請' : 'AppSuite以外の依頼'}</h3><p>内容を確認し、必要な処理を手動で行ってから完了してください。</p><button className="cr-preview-primary cr-preview-manual-complete" onClick={() => setDialog(true)} disabled={working || selected.status === 'applied'}>確認して完了</button></article> : null}
           {!selected.contractLinked && selected.source_type === 'desknets' && categoryOf(selected) === 'new_contract' && <article className="cr-preview-card cr-preview-form"><h3>新規契約の内容</h3><p>必須項目 <b className="required">必須</b>　任意項目 <b className="optional">任意</b></p><div className="cr-preview-fields"><label>物件 <b className="required">必須</b><select value={propertyId} onChange={(event) => { setPropertyId(event.target.value); setSelectedUnitIds([]); }}><option value="">選択してください</option>{properties.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.asset_name}</option>)}</select></label><label>既存テナント <b className="optional">任意</b><select value={tenantId} onChange={(event) => { setTenantId(event.target.value); if (event.target.value) setNewTenant(''); }}><option value="">新規テナントとして登録</option>{tenants.map((item) => <option key={item.tenant_id} value={item.tenant_id}>{item.tenant_name}{item.external_tenant_code ? `（${item.external_tenant_code}）` : ''}</option>)}</select></label>{!tenantId && <label>新規テナント名 <b className="required">必須</b><input value={newTenant} onChange={(event) => setNewTenant(event.target.value)} /></label>}<label>契約種別 <b className="required">必須</b><select value={contractType} onChange={(event) => setContractType(event.target.value)}><option value="ordinary_lease">普通賃貸借</option><option value="fixed_term_lease">定期賃貸借</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option><option value="warehouse">倉庫</option></select></label><label>契約開始日 <b className="required">必須</b><input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} /></label><label>契約終了日 <b className="optional">任意</b><input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} /></label></div>
               <div className="cr-preview-section-row"><label>契約区画の種類<select value={unitType} onChange={(event) => { setUnitType(event.target.value); setSelectedUnitIds([]); }}><option value="office">事務所</option><option value="residential">住居</option><option value="warehouse">倉庫</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option></select></label><a href="/leasing-map" target="_blank" rel="noreferrer">既存区画にない場合：区画を新規登録</a></div>
               <div className="cr-preview-unit-picker">{matchingUnits.length === 0 ? <p>選択できる区画がありません。</p> : matchingUnits.map((unit) => <label key={unit.unit_id}><input type="checkbox" checked={selectedUnitIds.includes(unit.unit_id)} onChange={(event) => setSelectedUnitIds((current) => event.target.checked ? [...current, unit.unit_id] : current.filter((id) => id !== unit.unit_id))} /><span>{unit.floor_label || '—'}　{unit.unit_code}{unit.unit_name ? ` ${unit.unit_name}` : ''}</span></label>)}</div>
