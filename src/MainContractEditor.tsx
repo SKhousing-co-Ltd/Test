@@ -384,7 +384,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
       {approvalMessage && <p className="contract-approval-message">{approvalMessage}</p>}
       <p className="contract-approval-warning">未処理の稟議は、紐づけ時に契約業務フローも完了します。他契約ですでに処理済みの稟議は、追加の紐づけだけ行います。</p>
       <div className="contract-approval-actions"><button type="button" className="secondary-button" disabled={!approvalLinksChanged || approvalsSaving} onClick={() => void saveApprovalLinks()}>{approvalsSaving ? '処理中…' : '選択した稟議を紐づけ'}</button></div>
-    </section>
+    </section>}
     {error && <p className="contract-detail-error">{error}</p>}
     <div className="contract-editor-actions"><button type="button" className="secondary-button" onClick={onCancel}>キャンセル</button><button type="button" className="primary-button" disabled={diffs.length === 0} onClick={startConfirmation}>変更内容を確認</button></div>
   </section>;
