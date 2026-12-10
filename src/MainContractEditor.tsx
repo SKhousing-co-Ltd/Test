@@ -246,7 +246,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
 
   const saveApprovalLinks = async () => {
     if (!supabase || !approvalLinksChanged) return;
-    if (!window.confirm('選択した稟議を契約へ紐づけ、契約業務フローを完了します。完了した稟議は業務フロー一覧から消えます。実行しますか？')) return;
+    if (!window.confirm('選択した稟議を契約へ紐づけます。未処理の稟議は契約業務フローも完了します。実行しますか？')) return;
     setApprovalsSaving(true); setError(''); setApprovalMessage('');
     const { error: linkError } = await supabase.rpc('set_contract_approval_links', {
       p_lease_contract_id: contract.lease_contract_id,
@@ -254,7 +254,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
     });
     setApprovalsSaving(false);
     if (linkError) { setError(`稟議を紐づけできませんでした: ${linkError.message}`); return; }
-    setApprovalMessage('稟議を紐づけ、契約業務フローを完了しました。');
+    setApprovalMessage('稟議を契約へ紐づけました。未処理の稟議は契約業務フローを完了しました。');
     await loadApprovalCandidates();
   };
 
@@ -382,9 +382,9 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
         </label>)}
       </div>}
       {approvalMessage && <p className="contract-approval-message">{approvalMessage}</p>}
-      <p className="contract-approval-warning">紐づけると契約業務フローも完了し、対象稟議は業務フロー一覧から消えます。</p>
-      <div className="contract-approval-actions"><button type="button" className="secondary-button" disabled={!approvalLinksChanged || approvalsSaving} onClick={() => void saveApprovalLinks()}>{approvalsSaving ? '処理中…' : '紐づけて業務フローを完了'}</button></div>
-    </section>}
+      <p className="contract-approval-warning">未処理の稟議は、紐づけ時に契約業務フローも完了します。他契約ですでに処理済みの稟議は、追加の紐づけだけ行います。</p>
+      <div className="contract-approval-actions"><button type="button" className="secondary-button" disabled={!approvalLinksChanged || approvalsSaving} onClick={() => void saveApprovalLinks()}>{approvalsSaving ? '処理中…' : '選択した稟議を紐づけ'}</button></div>
+    </section>
     {error && <p className="contract-detail-error">{error}</p>}
     <div className="contract-editor-actions"><button type="button" className="secondary-button" onClick={onCancel}>キャンセル</button><button type="button" className="primary-button" disabled={diffs.length === 0} onClick={startConfirmation}>変更内容を確認</button></div>
   </section>;
