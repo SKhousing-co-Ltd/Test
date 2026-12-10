@@ -230,6 +230,7 @@ function RelatedContractRows({ rows, candidate = false, canEditParking }: { rows
 }
 
 export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilities, onClose, onChanged }: ContractDetailModalProps) {
+  const navigate = useNavigate();
   const [detail, setDetail] = useState<ContractDetailResponse | null>(null);
   const [rentTerms, setRentTerms] = useState<LeaseContractUnitTerm[]>([]);
   const [rentChangeLogs, setRentChangeLogs] = useState<RentChangeLog[]>([]);
@@ -361,7 +362,7 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
       <section className="contract-detail-summary">
         <header>
           <div><p className="section-kicker">{contract.unit_type === 'parking' ? 'PARKING CONTRACT' : 'MAIN CONTRACT'}</p><h3>{contract.tenant_name}</h3><p>{contract.property_name}｜{contract.floor_label || '階未設定'}｜{contract.unit_name || contract.unit_code}</p></div>
-          <div className="contract-detail-badges"><span className={`contract-detail-status ${contract.contract_status}`}>{statusLabels[contract.contract_status] ?? contract.contract_status}</span>{capabilities.canEditContract && contract.unit_type !== 'parking' ? <button type="button" className="primary-button compact" onClick={() => setEditing(true)}>契約を編集</button> : capabilities.canEditParkingContract && contract.unit_type === 'parking' ? <button type="button" className="primary-button compact" disabled={parkingEditorLoading} onClick={() => void openParkingEditor()}>{parkingEditorLoading ? '読み込み中…' : '駐車場詳細を編集'}</button> : <span className="contract-view-only">閲覧専用</span>}</div>
+          <div className="contract-detail-badges"><span className={`contract-detail-status ${contract.contract_status}`}>{statusLabels[contract.contract_status] ?? contract.contract_status}</span>{capabilities.canEditContract && contract.unit_type !== 'parking' && contract.lease_term_type == null && <button type="button" className="secondary-button compact" onClick={() => navigate(`/change-requests-preview?contract=${encodeURIComponent(contract.lease_contract_id)}`)}>形態未確認を対応</button>}{capabilities.canEditContract && contract.unit_type !== 'parking' ? <button type="button" className="primary-button compact" onClick={() => setEditing(true)}>契約を編集</button> : capabilities.canEditParkingContract && contract.unit_type === 'parking' ? <button type="button" className="primary-button compact" disabled={parkingEditorLoading} onClick={() => void openParkingEditor()}>{parkingEditorLoading ? '読み込み中…' : '駐車場詳細を編集'}</button> : <span className="contract-view-only">閲覧専用</span>}</div>
         </header>
         <div className="contract-detail-grid">
           <Field label="物件" value={contract.property_name} />
