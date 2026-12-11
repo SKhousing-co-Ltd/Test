@@ -4332,6 +4332,31 @@ td small {
   padding: 15px 17px;
   border-bottom: 1px solid #e8edf3;
 }
+.parking-collapsible > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.parking-collapsible > summary::-webkit-details-marker {
+  display: none;
+}
+.parking-collapsible > summary > header {
+  display: flex;
+  justify-content: space-between;
+  padding: 15px 17px;
+}
+.parking-collapsible > summary > header::after {
+  content: "▼";
+  align-self: center;
+  margin-left: 12px;
+  color: #8290a3;
+  font-size: 12px;
+}
+.parking-collapsible[open] > summary > header::after {
+  content: "▲";
+}
+.parking-collapsible[open] > summary > header {
+  border-bottom: 1px solid #e8edf3;
+}
 .parking-panel h3,
 .parking-detail h3 {
   margin: 0 0 4px;

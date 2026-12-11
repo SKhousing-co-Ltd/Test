@@ -25,7 +25,11 @@
 .cr-preview-list{box-sizing:border-box;max-height:none;min-height:0;overflow-y:auto;align-self:stretch}
 .cr-preview-detail{max-height:none;overflow:visible}
 
-@media(max-width:980px){.cr-preview-list{height:auto!important;overflow:visible}}
+.cr-preview-list-pane{display:flex;min-height:0;flex-direction:column;align-self:stretch}
+.cr-preview-list-pane .cr-preview-list-head{flex:none;padding:0 2px 12px}
+.cr-preview-list-pane .cr-preview-list{flex:1;min-height:0;padding:10px;overflow-y:auto;background:#f6f8fb;border:1px solid #dce4ed;border-radius:12px}
+
+@media(max-width:980px){.cr-preview-list-pane{height:auto!important}.cr-preview-list-pane .cr-preview-list{flex:none;max-height:340px;overflow-y:auto}}
 
 .cr-preview-termination-contracts{grid-column:1/-1;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto;border:1px solid #dce4ed;border-radius:8px;padding:12px;margin:0;color:#415872}.cr-preview-termination-contracts legend{font-size:12px;font-weight:700;padding:0 5px}.cr-preview-termination-contracts legend span{font-weight:500;color:#63748b}.cr-preview-termination-contracts>p{margin:0;color:#63748b;font-size:12px}.cr-preview-termination-contracts>label{display:flex;align-items:flex-start;gap:9px;padding:9px;border-radius:6px;background:#f8fafc;font-size:13px;line-height:1.55;cursor:pointer}.cr-preview-termination-contracts>label:has(input:checked){background:#edf5ff;color:#174f91}.cr-preview-termination-contracts input{flex:0 0 16px;width:16px!important;height:16px;min-height:16px;margin:2px 0 0;accent-color:#1765bd}.cr-preview-termination-units{max-height:260px;overflow:auto}.cr-preview-termination-units>label{align-items:flex-start;line-height:1.5}
 .cr-preview-contract-edit-card{margin:12px 0}.cr-preview-contract-edit-card>h3{margin-top:0}.cr-preview-contract-unit-select{display:flex;align-items:center;gap:12px;margin:12px 0;color:#42566e;font-size:12px;font-weight:700}.cr-preview-contract-unit-select select{max-width:420px}.cr-preview-contract-edit-summary{display:grid;gap:8px;padding:12px;border-radius:8px;background:#f7f9fc;color:#40546c;font-size:12px}.cr-preview-contract-edit-summary p{margin:0}.cr-preview-contract-edit-error{color:#a54337;font-size:12px}
