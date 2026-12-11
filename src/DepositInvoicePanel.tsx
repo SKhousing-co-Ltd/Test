@@ -8,7 +8,7 @@ import { depositInvoiceDetail, lateContractFixedCharges } from './utils/lateCont
 
 type DepositOption = { tenant_deposit_id: string; amount: number; payment_due_date: string; invoice_record_id: string | null; created_at: string; contract_unit: { lease_contract_id: string; lease_start_date: string | null; monthly_rent_amount: number | null; monthly_common_charge_amount: number | null; contract: { tenant_id: string; contract_start_date: string | null; tenant: { tenant_name: string } | null } | null; unit: { unit_code: string; floor_label: string | null; unit_type: string | null } | null } | null };
 type Guarantee = { initial_guarantee_fee_id: string; lease_contract_id: string; fee_amount: number; payment_due_date: string | null };
-type Recipient = { tenant_id: string | null; issue_code: string; invoice_display_name: string | null; recipient_name: string | null; invoice_subject: string | null };
+type Recipient = { billing_code_id: string; tenant_id: string | null; issue_code: string; invoice_display_name: string | null; recipient_name: string | null; invoice_subject: string | null };
 const blankSheet = (): InvoiceSheet => ({ rows: [], duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
 const dateText = (date: string) => date ? `${Number(date.slice(0, 4))}/${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : '';
 const periodText = (start: string, end: string) => `${dateText(start)}～${dateText(end)}分`;
@@ -18,6 +18,7 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
   const [deposits, setDeposits] = useState<DepositOption[]>([]);
   const [guarantees, setGuarantees] = useState<Guarantee[]>([]);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
+  const [otherCodes, setOtherCodes] = useState<Record<string, string>>({});
   const [selectedId, setSelectedId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -27,13 +28,15 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
     let cancelled = false;
     void Promise.all([
       supabase.from('tenant_deposit_management').select('tenant_deposit_id,amount,payment_due_date,invoice_record_id,created_at,contract_unit:lease_contract_unit!inner(lease_contract_id,lease_start_date,monthly_rent_amount,monthly_common_charge_amount,contract:lease_contract(tenant_id,contract_start_date,tenant:tenant_master(tenant_name)),unit:unit_master!inner(unit_code,floor_label,unit_type,asset:asset_master!inner(asset_id)))').not('payment_due_date', 'is', null).is('invoice_record_id', null).eq('contract_unit.unit.asset.asset_id', propertyId),
-      supabase.from('billing_code').select('tenant_id,issue_code,invoice_display_name,recipient_name,invoice_subject').eq('property_id', propertyId),
+      supabase.from('billing_code').select('billing_code_id,tenant_id,issue_code,invoice_display_name,recipient_name,invoice_subject').eq('property_id', propertyId),
       supabase.from('initial_guarantee_fee_management').select('initial_guarantee_fee_id,lease_contract_id,fee_amount,payment_due_date').eq('property_id',propertyId).is('invoice_record_id',null),
-    ]).then(([depositResult, codeResult, guaranteeResult]) => {
+      supabase.from('billing_code_allocation_group').select('tenant_id,other_billing_code_id').eq('asset_id', propertyId).eq('allocation_mode', 'line_item'),
+    ]).then(([depositResult, codeResult, guaranteeResult, otherResult]) => {
       if (cancelled) return;
-      if (depositResult.error || codeResult.error || guaranteeResult.error) { setError(depositResult.error?.message ?? codeResult.error?.message ?? guaranteeResult.error?.message ?? '敷金を読み込めませんでした。'); return; }
+      if (depositResult.error || codeResult.error || guaranteeResult.error || otherResult.error) { setError(depositResult.error?.message ?? codeResult.error?.message ?? guaranteeResult.error?.message ?? otherResult.error?.message ?? '敷金を読み込めませんでした。'); return; }
       const next = (depositResult.data ?? []) as unknown as DepositOption[];
       setDeposits(next); setRecipients((codeResult.data ?? []) as Recipient[]); setGuarantees((guaranteeResult.data ?? []) as Guarantee[]);
+      setOtherCodes(Object.fromEntries((otherResult.data ?? []).filter((group) => group.tenant_id && group.other_billing_code_id).map((group) => [group.tenant_id!, group.other_billing_code_id!])));
       setSelectedId((current) => next.some((item) => item.tenant_deposit_id === current) ? current : next[0]?.tenant_deposit_id ?? '');
     });
     return () => { cancelled = true; };
@@ -44,7 +47,7 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
     if (!supabase || !deposit) return;
     const tenantId = deposit.contract_unit?.contract?.tenant_id;
     const guarantee = guarantees.find((item) => item.lease_contract_id === deposit.contract_unit?.lease_contract_id);
-    const recipient = recipients.find((item) => item.tenant_id === tenantId);
+    const recipient = recipients.find((item) => item.tenant_id === tenantId && item.billing_code_id === otherCodes[tenantId ?? '']) ?? recipients.find((item) => item.tenant_id === tenantId);
     if (!recipient) { setError('請求先コードが未登録です。テナントコード一覧で登録してください。'); return; }
     setBusy(true); setError(''); setNotice('');
     try {
@@ -74,7 +77,7 @@ export function DepositInvoicePanel({ propertyId, propertyName, period, mode, on
       let invoiceRecordId = rowId;
       let nextSheet: InvoiceSheet;
       if (mode === 'monthly') {
-        const source = sheet.rows.find((row) => row.tenantId === tenantId && sheet.invoiceStatuses?.[row.invoiceKey]?.state !== 'issued');
+        const source = sheet.rows.find((row) => row.tenantId === tenantId && row.values[1] === recipient.issue_code && sheet.invoiceStatuses?.[row.invoiceKey]?.state !== 'issued') ?? (otherCodes[tenantId ?? ''] ? undefined : sheet.rows.find((row) => row.tenantId === tenantId && sheet.invoiceStatuses?.[row.invoiceKey]?.state !== 'issued'));
         if (!source) throw new Error('編集可能な月次請求書がありません。スポット発行を選択してください。');
         const dueDate = source.values[4]?.trim();
         if (dueDate && dueDate !== dateText(deposit.payment_due_date)) throw new Error('月次請求書の入金期限と敷金期日が異なります。スポット発行を選択してください。');
