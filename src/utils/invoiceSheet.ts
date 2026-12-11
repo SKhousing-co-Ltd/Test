@@ -802,3 +802,13 @@ export function includeUnbilledCodes(rows: StatementRow[], codes: StatementBilli
   }
   return result;
 }
+
+export function alignStatementTenantFloors(rows: StatementRow[]): StatementRow[] {
+  const floorByTenant = new Map<string, string>();
+  for (const row of rows) if (row.tenantId && row.floor && !floorByTenant.has(row.tenantId)) floorByTenant.set(row.tenantId, row.floor);
+  return rows.map((row) => ({ ...row, floor: floorByTenant.get(row.tenantId) ?? row.floor }));
+}
+
+export function statementChargeRows(rows: InvoiceRow[], knownChargeTypes: Set<string>): InvoiceRow[] {
+  return rows.map((row) => knownChargeTypes.has(row.chargeType) ? row : { ...row, chargeType: 'その他' });
+}

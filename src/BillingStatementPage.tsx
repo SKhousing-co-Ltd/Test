@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { supabase } from './lib/supabase';
-import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
+import { alignCrossBillingRows, alignStatementTenantFloors, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementChargeRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
 import { mergeRecurringInvoiceRows } from './utils/recurringInvoiceRows';
 import type { BillingPeriod } from './TenantBillingControls';
 import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
@@ -88,7 +88,8 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const sheet = mergeRecurringInvoiceRows(baseSheet, (recurringResult.data ?? []).map((record) => record.sheet as InvoiceSheet), `${calendarYear}-${String(period.month).padStart(2, '0')}-01`);
         if (cancelled) return;
         const usedTypeIds = new Set(((lineItemResult.data ?? []) as BillingLineItem[]).map((item) => item.billing_charge_type_id));
-        setChargeTypes(((typeResult.data ?? []) as ChargeType[]).filter((type) => usedTypeIds.has(type.billing_charge_type_id)));
+        const configuredTypes = ((typeResult.data ?? []) as ChargeType[]).filter((type) => usedTypeIds.has(type.billing_charge_type_id));
+        const knownChargeTypes = new Set(configuredTypes.map((type) => type.charge_type_name));
         const tenantRank = new Map(savedOrder.sort((left, right) => left.sort_order - right.sort_order).map((item, index) => [item.tenant_id, index]));
         const codeRank = new Map(savedCodeOrder.map((item) => [item.billing_code_id, item.sort_order]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, sheet.rows);
@@ -100,12 +101,15 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
           : row);
         if (cancelled) return;
         const physicalRows = displayRows.filter((row) => !row.sourceAssetId || row.sourceAssetId === propertyId);
+        const matchingSpots = spotInvoicesForMonth((spotResult.data ?? []).map((record) => record.sheet as InvoiceSheet), monthStart(calendarYear, period.month));
+        const currentSpotRows = matchingSpots.filter((spot) => spot.state !== 'draft').flatMap((spot) => spot.rows);
+        const hasOtherCharges = [...physicalRows, ...currentSpotRows].some((row) => !knownChargeTypes.has(row.chargeType));
+        setChargeTypes(hasOtherCharges && !knownChargeTypes.has('その他') ? [...configuredTypes, { billing_charge_type_id: 'other', charge_type_name: 'その他' }] : configuredTypes);
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
         const issuedTotal = statementRows(displayRows.filter((row) => !row.billedByAssetId)).reduce((sum, row) => sum + row.total, 0);
         setCrossBillingAdjustment(issuedTotal - physicalTotal);
-        setRows(includeUnbilledCodes(statementRows(physicalRows), billingCodes).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(codeIds[left.code]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(codeIds[right.code]) ?? Number.MAX_SAFE_INTEGER)));
-        const matchingSpots = spotInvoicesForMonth((spotResult.data ?? []).map((record) => record.sheet as InvoiceSheet), monthStart(calendarYear, period.month));
-        setSpotRows(matchingSpots.filter((spot) => spot.state !== 'draft').flatMap((spot) => statementRows(spot.rows)));
+        setRows(alignStatementTenantFloors(includeUnbilledCodes(statementRows(statementChargeRows(physicalRows, knownChargeTypes)), billingCodes)).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(codeIds[left.code]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(codeIds[right.code]) ?? Number.MAX_SAFE_INTEGER)));
+        setSpotRows(statementRows(statementChargeRows(currentSpotRows, knownChargeTypes)));
         setInvoiceSheet({ ...sheet, rows: displayRows });
         const billedByAssets = [...new Set(displayRows.map((row) => row.billedByAssetId).filter((id): id is string => Boolean(id)))];
         if (billedByAssets.length && !saved?.sheet.invoiceIssueDate) {

@@ -29,6 +29,7 @@
 .billing-statement-page .numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .billing-statement-page .total { color: #1d5f9d; font-weight: 800; }
 .billing-statement-page tfoot th, .billing-statement-page tfoot td { border-top: 2px solid #cfddea; border-bottom: 0; background: #f7fbff; color: #345575; font-weight: 800; }
+.billing-statement-page tfoot th { vertical-align: top; }
 .billing-statement-page .statement-count-total { display: block; margin-top: 3px; color: #617991; font-size: 11px; font-weight: 600; }
 .billing-statement-empty { padding: 28px !important; color: #8190a3 !important; text-align: center !important; }
 .statement-handle-cell { padding-right: 0 !important; text-align: center !important; }
