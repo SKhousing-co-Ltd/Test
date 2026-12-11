@@ -21,3 +21,13 @@ test('区画利用終了日だけでは退去予定と断定しない', () => {
   const result = classifyRentRollEnd({ ...base, leaseEndDate: '2027-01-31' }, at);
   assert.equal(result.scheduled, false); assert.equal(result.unitEndDate, '2027-01-31');
 });
+test('実終了日当日は旧区画終了日より実終了日を優先する', () => {
+  const info = { ...base, actualEndDate: '2026-11-30', leaseEndDate: '2026-12-31', terminationNote: true };
+  const before = classifyRentRollEnd(info, '2026-11-29');
+  assert.equal(before.terminationDate, '2026-11-30');
+  assert.equal(before.unitEndDate, null);
+  const onDate = classifyRentRollEnd(info, '2026-11-30');
+  assert.equal(onDate.scheduled, true);
+  assert.equal(onDate.terminationDate, '2026-11-30');
+  assert.equal(onDate.unitEndDate, null);
+});
