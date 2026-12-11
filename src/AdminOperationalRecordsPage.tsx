@@ -2,19 +2,70 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from './lib/supabase';
 import { ManagedSpecialBillingSettings } from './ManagedSpecialBillingSettings';
+import { emptyValues, loadSavedInvoiceSheet, recalcInvoices, saveInvoiceSheet, type InvoiceSheet, type InvoiceRow, type SpotInvoice } from './utils/invoiceSheet';
+import { defaultInvoiceSubject } from './utils/invoiceSubject';
 import './AdminOperationalRecordsPage.css';
 
 type Kind = 'garage' | 'card';
 type Row = Record<string, string | number | null> & { id: string };
 type Price = { building_name: string; issue_unit_price: number | null; cancellation_unit_price: number | null };
-type GarageAsset = { asset_id: string; asset_name: string; short_name: string | null };
-type GarageContract = { lease_contract_id: string; unit_id: string; parking_type_name: string; space_number: string; tenant_name: string; vehicle_information: string; fee: number };
+type GarageAsset = { asset_id: string; asset_code: string | number | null; asset_name: string; short_name: string | null };
+type GarageTenant = { tenant_id: string; tenant_name: string };
+type GarageContract = { lease_contract_id: string; unit_id: string; tenant_id: string; parking_type_name: string; space_number: string; tenant_name: string; vehicle_information: string; fee: number };
 type GarageItem = { id: string; contractKey: string; vehicle_information: string };
-type GarageDraft = { issued_on: string; asset_id: string; contact_name: string; phone_number: string; notes: string; items: GarageItem[] };
+type GarageDraft = { issued_on: string; issued_on_text: string; asset_id: string; tenant_id: string; contact_name: string; phone_number: string; notes: string; items: GarageItem[] };
 const emptyGarageItem = (): GarageItem => ({ id: crypto.randomUUID(), contractKey: '', vehicle_information: '' });
-const emptyGarageDraft = (): GarageDraft => ({ issued_on: '', asset_id: '', contact_name: '', phone_number: '', notes: '', items: [emptyGarageItem()] });
+const localToday = () => {
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+};
+const emptyGarageDraft = (): GarageDraft => {
+  const issuedOn = localToday();
+  return {
+    issued_on: issuedOn,
+    issued_on_text: `${Number(issuedOn.slice(0, 4))}/${Number(issuedOn.slice(5, 7))}/${Number(issuedOn.slice(8, 10))}`,
+    asset_id: '', tenant_id: '', contact_name: '', phone_number: '', notes: '', items: [emptyGarageItem()],
+  };
+};
 const contractKey = (contract: GarageContract) => `${contract.lease_contract_id}:${contract.unit_id}`;
-const localToday = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; };
+const garageAssetLabel = (asset: GarageAsset) => `${asset.asset_code ? `${asset.asset_code} ` : ''}${asset.asset_name}`;
+const parseIssuedDate = (value: string) => {
+  const input = value.trim();
+  let year: number; let month: number; let day: number;
+  if (/^\d{4}$/.test(input)) {
+    year = new Date().getFullYear(); month = Number(input.slice(0, 2)); day = Number(input.slice(2));
+  } else if (/^\d{6}$/.test(input)) {
+    year = 2000 + Number(input.slice(0, 2)); month = Number(input.slice(2, 4)); day = Number(input.slice(4));
+  } else if (/^\d{8}$/.test(input)) {
+    year = Number(input.slice(0, 4)); month = Number(input.slice(4, 6)); day = Number(input.slice(6));
+  } else {
+    const parts = input.split(/[/-]/);
+    if (parts.length === 2 && parts.every((part) => /^\d{1,2}$/.test(part))) {
+      year = new Date().getFullYear(); month = Number(parts[0]); day = Number(parts[1]);
+    } else if (parts.length === 3 && /^\d{2}$|^\d{4}$/.test(parts[0]) && parts.slice(1).every((part) => /^\d{1,2}$/.test(part))) {
+      year = Number(parts[0]) + (parts[0].length === 2 ? 2000 : 0); month = Number(parts[1]); day = Number(parts[2]);
+    } else return '';
+  }
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` : '';
+};
+const dateText = (date: string) => date ? `${Number(date.slice(0, 4))}/${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : '';
+const blankSheet = (): InvoiceSheet => ({ rows: [], duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
+const displayMoney = (value: string | number | null) => Number(String(value ?? 0).replace(/,/g, '')).toLocaleString('ja-JP');
+const garageGroups = (records: Row[]) => {
+  const groups = new Map<string, Row[]>();
+  for (const record of records) {
+    const key = String(record.batch_id || record.id);
+    groups.set(key, [...(groups.get(key) ?? []), record]);
+  }
+  return [...groups.values()];
+};
+const parkingLabel = (record: Row, legacyTypes: Record<string, string>) => {
+  const value = String(record.parking_number ?? '');
+  if (value.includes('：')) return value.replace('：', '');
+  return `${legacyTypes[`${record.building_name}:${value}`] ?? ''}${value}`;
+};
 const garageFields = [
   ['issued_on', '発行日', 'date'], ['building_name', 'ビル名', 'text'], ['tenant_name', 'テナント名', 'text'],
   ['contact_name', '先方担当者', 'text'], ['parking_number', '枠番号', 'text'], ['vehicle_information', '車両情報', 'text'],
@@ -34,65 +85,111 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   const fields = garage ? garageFields : cardFields;
   const [rows, setRows] = useState<Row[]>([]);
   const [prices, setPrices] = useState<Price[]>([]);
+  const [legacyParkingTypes, setLegacyParkingTypes] = useState<Record<string, string>>({});
   const [garageAssets, setGarageAssets] = useState<GarageAsset[]>([]);
+  const [buildingSearch, setBuildingSearch] = useState('');
+  const [buildingOptionsOpen, setBuildingOptionsOpen] = useState(false);
+  const [buildingActiveIndex, setBuildingActiveIndex] = useState(0);
+  const [garageTenants, setGarageTenants] = useState<GarageTenant[]>([]);
+  const [garageTenantsLoading, setGarageTenantsLoading] = useState(false);
   const [garageContracts, setGarageContracts] = useState<GarageContract[]>([]);
   const [garageContractsLoading, setGarageContractsLoading] = useState(false);
   const [garageDraft, setGarageDraft] = useState<GarageDraft | null>(null);
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
-  const [invoiceId, setInvoiceId] = useState<string | null>(null);
-  const [invoiceDate, setInvoiceDate] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const load = async () => {
     if (!supabase) return;
     const [records, priceRows] = await Promise.all([
-      supabase.from(table).select('*').order(garage ? 'issued_on' : 'ordered_on', { ascending: false }).limit(500),
+      supabase.from(table).select('*').order(garage ? 'created_at' : 'ordered_on', { ascending: false }).limit(500),
       garage ? Promise.resolve({ data: [] as Price[], error: null }) : supabase.from('security_card_prices').select('building_name,issue_unit_price,cancellation_unit_price').order('building_name'),
     ]);
     if (records.error || priceRows.error) setError(records.error?.message ?? priceRows.error?.message ?? '読み込みに失敗しました。');
-    else { setRows((records.data ?? []) as Row[]); setPrices((priceRows.data ?? []) as Price[]); setError(''); }
+    else { setRows((garage ? [...(records.data ?? [])].reverse() : records.data ?? []) as Row[]); setPrices((priceRows.data ?? []) as Price[]); setError(''); }
+    if (garage && !records.error) {
+      const assets = await supabase.from('asset_master').select('asset_id,asset_name,short_name');
+      const buildingNames = new Set((records.data ?? []).map((record) => record.building_name));
+      const relevantAssets = (assets.data ?? []).filter((asset) => buildingNames.has(asset.asset_name) || buildingNames.has(asset.short_name));
+      if (!assets.error && relevantAssets.length) {
+        const spaces = await supabase.from('parking_space_master')
+          .select('space_number,facility:parking_facility_master!inner(property_id,parking_type:parking_type_master(parking_type_name))')
+          .in('facility.property_id', relevantAssets.map((asset) => asset.asset_id));
+        if (spaces.error) return;
+        const types: Record<string, string> = {};
+        for (const space of spaces.data ?? []) {
+          const facility = Array.isArray(space.facility) ? space.facility[0] : space.facility;
+          const parkingType = Array.isArray(facility?.parking_type) ? facility.parking_type[0] : facility?.parking_type;
+          for (const asset of relevantAssets) if (asset.asset_id === facility?.property_id) {
+            if (asset.asset_name) types[`${asset.asset_name}:${space.space_number}`] = parkingType?.parking_type_name ?? '';
+            if (asset.short_name) types[`${asset.short_name}:${space.space_number}`] = parkingType?.parking_type_name ?? '';
+          }
+        }
+        setLegacyParkingTypes(types);
+      }
+    }
   };
   useEffect(() => { void load(); }, [kind]);
   useEffect(() => {
     if (!garage || !supabase) return;
-    void supabase.from('asset_master').select('asset_id,asset_name,short_name').eq('is_parking_ledger_visible', true).order('asset_code').then(({ data, error: loadError }) => {
+    void supabase.from('asset_master').select('asset_id,asset_code,asset_name,short_name').eq('is_parking_ledger_visible', true).order('asset_code').then(({ data, error: loadError }) => {
       if (loadError) setError(`ビルを読み込めませんでした: ${loadError.message}`);
       else setGarageAssets((data ?? []) as GarageAsset[]);
     });
   }, [garage]);
   useEffect(() => {
-    if (!garageDraft?.asset_id || !supabase) { setGarageContracts([]); setGarageContractsLoading(false); return; }
+    if (!garageDraft?.asset_id || !supabase) {
+      setGarageTenants([]); setGarageTenantsLoading(false);
+      setGarageContracts([]); setGarageContractsLoading(false);
+      return;
+    }
     let cancelled = false;
     const selectedAssetId = garageDraft.asset_id;
-    const selectedIssuedOn = garageDraft.issued_on;
+    const today = localToday();
+    setGarageTenants([]);
+    setGarageTenantsLoading(true);
     setGarageContracts([]);
     setGarageContractsLoading(true);
     void (async () => {
-      const { data, error: listError } = await supabase.rpc('parking_list_at_date', { p_property_id: selectedAssetId, p_as_of_date: selectedIssuedOn || localToday() });
-      if (listError) throw listError;
-      const rows = (data ?? []) as Array<{ space_status: string; lease_contract_id: string | null; unit_id: string; parking_type_name: string | null; space_number: string; tenant_name: string | null; vehicle_model: string | null; registration_number: string | null; chassis_number: string | null }>;
-      const occupiedRows = rows.filter((row) => row.space_status === 'occupied' && row.lease_contract_id);
-      const parkingUnits = occupiedRows.length
-        ? await supabase.from('unit_master').select('unit_id').eq('unit_type', 'parking').in('unit_id', [...new Set(occupiedRows.map((row) => row.unit_id))])
-        : { data: [], error: null };
-      if (parkingUnits.error) throw parkingUnits.error;
-      const parkingUnitIds = new Set((parkingUnits.data ?? []).map((row) => row.unit_id));
-      const occupied = occupiedRows.filter((row) => parkingUnitIds.has(row.unit_id));
+      const dates = new Set([today]);
+      for (let offset = 0; ; offset += 1000) {
+        const starts = await supabase.from('lease_contract_unit')
+          .select('lease_contract_unit_id,lease_start_date,contract:lease_contract(contract_start_date),unit:unit_master!inner(property_id,unit_type)')
+          .eq('unit.property_id', selectedAssetId).eq('unit.unit_type', 'parking')
+          .order('lease_contract_unit_id').range(offset, offset + 999);
+        if (starts.error) throw starts.error;
+        for (const row of starts.data ?? []) {
+          const contract = Array.isArray(row.contract) ? row.contract[0] : row.contract;
+          const startDate = [row.lease_start_date, contract?.contract_start_date].filter((date): date is string => Boolean(date)).sort().pop();
+          if (startDate && startDate > today) dates.add(startDate);
+        }
+        if ((starts.data ?? []).length < 1000) break;
+      }
+      const snapshots = await Promise.all([...dates].sort().map((date) => supabase!.rpc('parking_list_at_date', { p_property_id: selectedAssetId, p_as_of_date: date })));
+      const snapshotError = snapshots.find((result) => result.error)?.error;
+      if (snapshotError) throw snapshotError;
+      const occupiedByContract = new Map<string, { space_status: string; lease_contract_id: string | null; unit_id: string; parking_type_name: string | null; space_number: string; tenant_name: string | null; vehicle_model: string | null; registration_number: string | null; chassis_number: string | null }>();
+      for (const snapshot of snapshots) for (const row of (snapshot.data ?? []) as Array<{ space_status: string; lease_contract_id: string | null; unit_id: string; parking_type_name: string | null; space_number: string; tenant_name: string | null; vehicle_model: string | null; registration_number: string | null; chassis_number: string | null }>) {
+        if (row.space_status === 'occupied' && row.lease_contract_id) occupiedByContract.set(`${row.lease_contract_id}:${row.unit_id}`, row);
+      }
+      const occupied = [...occupiedByContract.values()];
       const ids = [...new Set(occupied.map((row) => row.lease_contract_id!))];
-      const fees = ids.length ? await supabase.from('lease_contract').select('lease_contract_id,garage_certificate_fee_amount').in('lease_contract_id', ids) : { data: [], error: null };
+      const fees = ids.length ? await supabase.from('lease_contract').select('lease_contract_id,tenant_id,garage_certificate_fee_amount').in('lease_contract_id', ids) : { data: [], error: null };
       if (fees.error) throw fees.error;
-      const feeById = new Map((fees.data ?? []).map((row) => [row.lease_contract_id, Number(row.garage_certificate_fee_amount)]));
+      const contractById = new Map((fees.data ?? []).map((row) => [row.lease_contract_id, row]));
       if (!cancelled) {
-        const nextContracts = occupied.filter((row) => feeById.has(row.lease_contract_id!)).map((row) => ({ lease_contract_id: row.lease_contract_id!, unit_id: row.unit_id, parking_type_name: row.parking_type_name || '種別未設定', space_number: row.space_number, tenant_name: row.tenant_name || 'テナント名未設定', vehicle_information: [row.vehicle_model, row.registration_number, row.chassis_number].filter(Boolean).join(' / '), fee: feeById.get(row.lease_contract_id!)! }));
+        const nextContracts = occupied.filter((row) => contractById.has(row.lease_contract_id!)).map((row) => ({ lease_contract_id: row.lease_contract_id!, unit_id: row.unit_id, tenant_id: contractById.get(row.lease_contract_id!)!.tenant_id, parking_type_name: row.parking_type_name || '種別未設定', space_number: row.space_number, tenant_name: row.tenant_name || 'テナント名未設定', vehicle_information: [row.vehicle_model, row.registration_number, row.chassis_number].filter(Boolean).join(' / '), fee: Number(contractById.get(row.lease_contract_id!)!.garage_certificate_fee_amount) }));
+        const tenants = new Map<string, GarageTenant>();
+        for (const contract of nextContracts) tenants.set(contract.tenant_id, { tenant_id: contract.tenant_id, tenant_name: contract.tenant_name });
         const validKeys = new Set(nextContracts.map(contractKey));
+        setGarageTenants([...tenants.values()].sort((a, b) => a.tenant_name.localeCompare(b.tenant_name, 'ja')));
         setGarageContracts(nextContracts);
-        setGarageDraft((current) => current && current.asset_id === selectedAssetId && current.issued_on === selectedIssuedOn
-          ? { ...current, items: current.items.map((item) => item.contractKey && !validKeys.has(item.contractKey) ? { ...item, contractKey: '', vehicle_information: '' } : item) }
+        setGarageDraft((current) => current && current.asset_id === selectedAssetId
+          ? { ...current, tenant_id: current.tenant_id && !tenants.has(current.tenant_id) ? '' : current.tenant_id, items: current.items.map((item) => item.contractKey && !validKeys.has(item.contractKey) ? { ...item, contractKey: '', vehicle_information: '' } : item) }
           : current);
       }
-    })().catch((reason) => { if (!cancelled) setError(`駐車場契約を読み込めませんでした: ${reason instanceof Error ? reason.message : String(reason)}`); }).finally(() => { if (!cancelled) setGarageContractsLoading(false); });
+    })().catch((reason) => { if (!cancelled) setError(`駐車場契約を読み込めませんでした: ${reason instanceof Error ? reason.message : String(reason)}`); }).finally(() => { if (!cancelled) { setGarageTenantsLoading(false); setGarageContractsLoading(false); } });
     return () => { cancelled = true; };
-  }, [garageDraft?.asset_id, garageDraft?.issued_on]);
+  }, [garageDraft?.asset_id]);
   const selectedPrice = prices.find((price) => price.building_name === draft?.building_name);
   const unitPrice = draft?.order_type === '発行' ? selectedPrice?.issue_unit_price : null;
   const total = unitPrice == null || !draft?.quantity ? null : Number(draft.quantity) * unitPrice;
@@ -100,29 +197,104 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     const contract = garageContracts.find((candidate) => contractKey(candidate) === item.contractKey);
     return sum + (contract?.fee ?? 0);
   }, 0) ?? 0;
+  const selectedTenantContracts = garageContracts.filter((contract) => contract.tenant_id === garageDraft?.tenant_id);
+  const filteredGarageAssets = garageAssets.filter((asset) => {
+    const selectedAsset = garageAssets.find((candidate) => candidate.asset_id === garageDraft?.asset_id);
+    const query = selectedAsset && buildingSearch === garageAssetLabel(selectedAsset) ? '' : buildingSearch.trim().toLocaleLowerCase();
+    return !query || [asset.asset_code, asset.asset_name, asset.short_name, garageAssetLabel(asset)].some((value) => String(value ?? '').toLocaleLowerCase().includes(query));
+  });
+  const chooseGarageAsset = (asset: GarageAsset) => {
+    setGarageDraft((current) => current && ({ ...current, asset_id: asset.asset_id, tenant_id: '', items: [emptyGarageItem()] }));
+    setBuildingSearch(garageAssetLabel(asset));
+    setBuildingOptionsOpen(false);
+  };
+  const changeGarageDate = (value: string) => setGarageDraft((current) => {
+    if (!current) return current;
+    const issuedOn = parseIssuedDate(value);
+    return { ...current, issued_on: issuedOn, issued_on_text: value, items: issuedOn === current.issued_on ? current.items : [emptyGarageItem()] };
+  });
   const updateGarageItem = (id: string, patch: Partial<GarageItem>) => setGarageDraft((current) => current && ({ ...current, items: current.items.map((item) => item.id === id ? { ...item, ...patch } : item) }));
   const saveGarage = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase || !garageDraft) return;
     const asset = garageAssets.find((item) => item.asset_id === garageDraft.asset_id);
     const selected = garageDraft.items.map((item) => ({ item, contract: garageContracts.find((candidate) => contractKey(candidate) === item.contractKey) }));
-    if (!asset || !garageDraft.issued_on || !garageDraft.contact_name.trim() || !garageDraft.phone_number.trim()) { setError('発行日、ビル、先方担当者、電話番号を入力してください。'); return; }
+    if (!asset || !garageDraft.issued_on || !garageDraft.tenant_id) { setError('有効な発行日を入力し、ビルとテナントを選択してください。'); return; }
+    if (selected.some(({ contract }) => contract?.tenant_id !== garageDraft.tenant_id)) { setError('選択したテナントの契約を選んでください。'); return; }
     if (!selected.length || selected.some(({ item, contract }) => !contract || !item.vehicle_information.trim())) { setError('各枠の契約と車両情報を入力してください。'); return; }
     if (new Set(selected.map(({ item }) => item.contractKey)).size !== selected.length) { setError('同じ駐車場契約は重複して追加できません。'); return; }
     setSaving(true); setError('');
     const batchId = crypto.randomUUID();
     const payload = selected.map(({ item, contract }) => ({
-      batch_id: batchId, lease_contract_id: contract!.lease_contract_id, issued_on: garageDraft.issued_on,
+      id: crypto.randomUUID(), batch_id: batchId, lease_contract_id: contract!.lease_contract_id, issued_on: garageDraft.issued_on,
       building_name: asset.short_name || asset.asset_name, tenant_name: contract!.tenant_name,
       contact_name: garageDraft.contact_name.trim(), phone_number: garageDraft.phone_number.trim(),
-      parking_number: contract!.space_number, vehicle_information: item.vehicle_information.trim(),
+      parking_number: `${contract!.parking_type_name}：${contract!.space_number}`, vehicle_information: item.vehicle_information.trim(),
       quantity: 1, unit_fee_amount: contract!.fee,
       billing_amount: String(contract!.fee), notes: garageDraft.notes.trim(),
       invoice_issued_on: null, created_by: userId, person_in_charge: userName,
     }));
-    const { error: saveError } = await supabase.from('garage_certificate_records').insert(payload);
-    setSaving(false);
-    if (saveError) setError(saveError.message); else { setGarageDraft(null); await load(); }
+    try {
+      if (garageTotal === 0) {
+        const { error: saveError } = await supabase.from('garage_certificate_records').insert(payload);
+        if (saveError) throw saveError;
+        setGarageDraft(null); await load();
+        return;
+      }
+      const [recipientResult, settingResult] = await Promise.all([
+        supabase.from('billing_code').select('billing_code_id,issue_code,invoice_display_name,recipient_name,invoice_subject,is_primary').eq('property_id', asset.asset_id).eq('tenant_id', garageDraft.tenant_id).eq('is_active', true).order('issue_code'),
+        supabase.from('managed_special_billing_setting').select('account_code,subaccount_code').eq('kind', 'garage_certificate').single(),
+      ]);
+      if (recipientResult.error) throw new Error(`請求先コードを確認できませんでした: ${recipientResult.error.message}`);
+      if (settingResult.error || !settingResult.data) throw new Error(`車庫証明の請求・計上設定を確認できませんでした: ${settingResult.error?.message ?? '設定がありません'}`);
+      const recipients = recipientResult.data ?? [];
+      const contractUnits = await supabase.from('lease_contract_unit').select('lease_contract_unit_id,lease_contract_id,unit_id')
+        .in('lease_contract_id', [...new Set(selected.map(({ contract }) => contract!.lease_contract_id))])
+        .in('unit_id', [...new Set(selected.map(({ contract }) => contract!.unit_id))]);
+      if (contractUnits.error) throw new Error(`契約区画の請求コードを確認できませんでした: ${contractUnits.error.message}`);
+      const selectedKeys = new Set(selected.map(({ contract }) => `${contract!.lease_contract_id}:${contract!.unit_id}`));
+      const selectedUnitIds = (contractUnits.data ?? []).filter((unit) => selectedKeys.has(`${unit.lease_contract_id}:${unit.unit_id}`)).map((unit) => unit.lease_contract_unit_id);
+      const allocationResult = selectedUnitIds.length
+        ? await supabase.from('billing_code_contract_allocation').select('billing_code_id').in('lease_contract_unit_id', selectedUnitIds)
+        : { data: [], error: null };
+      if (allocationResult.error) throw new Error(`請求コードの割当を確認できませんでした: ${allocationResult.error.message}`);
+      const allocatedCodes = [...new Set((allocationResult.data ?? []).map((allocation) => allocation.billing_code_id))];
+      if (allocatedCodes.length > 1) throw new Error('選択した枠の請求コードが異なります。請求先ごとに発行記録を追加してください。');
+      if (allocatedCodes.length && !recipients.some((code) => code.billing_code_id === allocatedCodes[0])) throw new Error('契約区画に割り当てられた請求コードが有効ではありません。請求コードの設定を確認してください。');
+      const recipient = recipients.find((code) => code.billing_code_id === allocatedCodes[0]) ?? recipients.find((code) => code.is_primary) ?? recipients[0];
+      if (!recipient) throw new Error('このビルとテナントに有効な請求先コードがありません。請求コードの登録・紐づけを確認してください。');
+      const setting = settingResult.data;
+      const year = Number(garageDraft.issued_on.slice(0, 4));
+      const month = Number(garageDraft.issued_on.slice(5, 7));
+      const saved = await loadSavedInvoiceSheet(supabase, asset.asset_id, year, month);
+      const sheet = saved?.sheet ?? blankSheet();
+      const tenantName = selected[0].contract!.tenant_name;
+      const invoiceRows: InvoiceRow[] = payload.map((record, index) => {
+        const values = emptyValues();
+        if (index === 0) {
+          values[0] = '1'; values[1] = recipient.issue_code;
+          values[2] = recipient.invoice_display_name || recipient.recipient_name || tenantName;
+          values[3] = recipient.invoice_subject || defaultInvoiceSubject(asset.asset_name, [{ floorLabel: null, unitType: 'parking' }]);
+        }
+        values[10] = `${dateText(record.issued_on)}発行分`;
+        values[11] = 'その他'; values[12] = '1'; values[13] = '部';
+        values[14] = displayMoney(record.unit_fee_amount); values[15] = displayMoney(record.unit_fee_amount);
+        values[18] = '課税'; values[20] = '車庫証明発行手数料';
+        return { id: `garage:manual:${record.id}`, invoiceKey: batchId, garageCertificateRecordId: record.id, sourceContractId: record.lease_contract_id, values,
+          chargeType: '車庫証明発行手数料', tenantId: garageDraft.tenant_id, tenantName,
+          floor: '', postingAccountCode: setting.account_code, postingSubaccountCode: setting.subaccount_code };
+      });
+      const spot: SpotInvoice = { id: batchId, postingMonth: '', createdAt: new Date().toISOString(), state: 'draft', rows: recalcInvoices(invoiceRows) };
+      await saveInvoiceSheet(supabase, asset.asset_id, year, month, { ...sheet, spotInvoices: [...(sheet.spotInvoices ?? []), spot] });
+      const { error: saveError } = await supabase.from('garage_certificate_records').insert(payload);
+      if (saveError) {
+        try { await saveInvoiceSheet(supabase, asset.asset_id, year, month, sheet); }
+        catch (reason) { throw new Error(`発行記録の保存に失敗し、スポット請求の取り消しもできませんでした: ${saveError.message} / ${reason instanceof Error ? reason.message : String(reason)}`); }
+        throw saveError;
+      }
+      setGarageDraft(null); await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setSaving(false); }
   };
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -133,36 +305,49 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     setSaving(false);
     if (saveError) setError(saveError.message); else { setDraft(null); await load(); }
   };
-  const setIssuedDate = async () => {
-    if (!supabase || !invoiceId || !invoiceDate) return;
-    setSaving(true);
-    const { error: saveError } = await supabase.from(table).update({ invoice_issued_on: invoiceDate }).eq('id', invoiceId);
-    setSaving(false);
-    if (saveError) setError(saveError.message); else { setInvoiceId(null); await load(); }
-  };
+  const displayedGarageGroups = garageGroups(rows);
   return <section className="admin-development-page operational-page">
-    <header className="admin-console-page-heading"><p className="section-kicker">DEVELOPMENT</p><h1>{garage ? '車庫証明発行管理' : 'セキュリティカード発注管理'}</h1><p>{garage ? 'H29 の管理票に沿って発行記録を管理します。' : '発注履歴と物件別の請求単価を管理します。'}</p></header>
+    <header className="admin-console-page-heading"><p className="section-kicker">DEVELOPMENT</p><h1>{garage ? '車庫証明発行管理' : 'セキュリティカード発注管理'}</h1>{!garage && <p>発注履歴と物件別の請求単価を管理します。</p>}</header>
     <ManagedSpecialBillingSettings kind={garage ? 'garage_certificate' : 'security_card'} />
-    <div className="operational-actions"><Link to="/admin/development">← 開発中の機能</Link><button type="button" onClick={() => { if (garage) setGarageDraft(emptyGarageDraft()); else setDraft(empty(kind)); setError(''); }}>＋ {garage ? '発行記録' : '発注履歴'}を追加</button></div>
+    <div className="operational-actions"><Link to="/admin/development">← 開発中の機能</Link><button type="button" onClick={() => { if (garage) { setBuildingSearch(''); setBuildingOptionsOpen(false); setBuildingActiveIndex(0); setGarageDraft(emptyGarageDraft()); } else setDraft(empty(kind)); setError(''); }}>＋ {garage ? '発行記録' : '発注履歴'}を追加</button></div>
     {error && <p className="operational-error" role="alert">{error}</p>}
     {!garage && <details className="operational-prices"><summary>カード料金一覧（税抜）</summary><div className="operational-price-grid">{prices.map((price) => <div key={price.building_name}><strong>{price.building_name}</strong><span>発行 {price.issue_unit_price?.toLocaleString() ?? '未設定'} 円</span><span>抹消 {price.cancellation_unit_price?.toLocaleString() ?? '未設定'} 円</span></div>)}</div></details>}
-    <div className="operational-table-wrap"><table><thead><tr><th>担当者</th>{fields.map(([, label]) => <th key={label}>{label}</th>)}{garage ? <th>請求日</th> : <th>テナント請求額（税抜）</th>}</tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.person_in_charge}</td>{fields.map(([key]) => <td key={key}>{row[key] == null ? '' : String(row[key])}</td>)}<td>{garage ? <>{row.invoice_issued_on || <button type="button" onClick={() => { setInvoiceId(row.id); setInvoiceDate(''); }}>請求日を登録</button>}</> : row.tenant_billing_amount == null ? '—' : `¥${Number(row.tenant_billing_amount).toLocaleString()}`}</td></tr>)}</tbody></table>{rows.length === 0 && !error && <p>登録済みの記録はありません。</p>}</div>
+    <div className="operational-table-wrap">{garage ? <table><thead><tr>{['発行日', 'ビル名', 'テナント名', '先方担当者・電話番号', '枠番号', '車両情報', '請求金額（税抜）', '備考', '請求日', '担当者'].map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>
+      {displayedGarageGroups.map((group) => {
+        const first = group[0];
+        const amount = group.reduce((sum, row) => sum + Number(String(row.billing_amount ?? 0).replace(/,/g, '')), 0);
+        const invoiceDate = group.find((row) => row.invoice_issued_on)?.invoice_issued_on;
+        const invoiceStatus = amount === 0 ? '×' : invoiceDate ? dateText(String(invoiceDate)) : '—';
+        const parkingRows = [...group].sort((a, b) => parkingLabel(a, legacyParkingTypes).localeCompare(parkingLabel(b, legacyParkingTypes), 'ja', { numeric: true }));
+        return <tr key={String(first.batch_id || first.id)} className={invoiceStatus !== '—' ? 'operational-garage-billed' : undefined}>
+          <td>{dateText(String(first.issued_on ?? ''))}</td><td>{first.building_name}</td><td>{first.tenant_name}</td>
+          <td><div className="operational-contact-lines"><span>{first.contact_name}</span><span>{first.phone_number}</span></div></td>
+          <td><div className="operational-record-lines">{parkingRows.map((row) => <span key={row.id}>{parkingLabel(row, legacyParkingTypes)}</span>)}</div></td>
+          <td><div className="operational-record-lines">{parkingRows.map((row) => <span key={row.id}>{row.vehicle_information}</span>)}</div></td>
+          <td className="operational-money">{displayMoney(amount)}円</td><td>{first.notes}</td><td>{invoiceStatus}</td><td>{first.person_in_charge}</td>
+        </tr>;
+      })}
+    </tbody></table> : <table><thead><tr><th>担当者</th>{fields.map(([, label]) => <th key={label}>{label}</th>)}<th>テナント請求額（税抜）</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.person_in_charge}</td>{fields.map(([key]) => <td key={key}>{row[key] == null ? '' : String(row[key])}</td>)}<td>{row.tenant_billing_amount == null ? '—' : `¥${Number(row.tenant_billing_amount).toLocaleString()}`}</td></tr>)}</tbody></table>}{rows.length === 0 && !error && <p>登録済みの記録はありません。</p>}</div>
     {garageDraft && <div className="operational-backdrop" onMouseDown={() => !saving && setGarageDraft(null)}><section className="operational-modal operational-garage-modal" role="dialog" aria-modal="true" aria-label="車庫証明の発行記録を追加" onMouseDown={(event) => event.stopPropagation()}><header><h2>車庫証明の発行記録を追加</h2><button type="button" onClick={() => setGarageDraft(null)} aria-label="閉じる">×</button></header><form onSubmit={(event) => void saveGarage(event)}>
-      <div className="operational-form-grid"><label>発行日<input type="date" value={garageDraft.issued_on} required onChange={(event) => setGarageDraft({ ...garageDraft, issued_on: event.target.value })} /></label><label>ビル名<select value={garageDraft.asset_id} required onChange={(event) => setGarageDraft({ ...garageDraft, asset_id: event.target.value, items: [emptyGarageItem()] })}><option value="">ビルを選択してください</option>{garageAssets.map((asset) => <option key={asset.asset_id} value={asset.asset_id}>{asset.short_name || asset.asset_name}</option>)}</select></label><label>先方担当者<input value={garageDraft.contact_name} required onChange={(event) => setGarageDraft({ ...garageDraft, contact_name: event.target.value })} /></label><label>電話番号<input type="tel" value={garageDraft.phone_number} required onChange={(event) => setGarageDraft({ ...garageDraft, phone_number: event.target.value })} /></label></div>
+      <div className="operational-form-grid">
+        <label>発行日<div className="operational-date-entry"><input type="text" inputMode="numeric" placeholder="1106 / 261106 / 20261106" title="4桁は今年の月日、6桁は西暦下2桁の年月日、8桁は西暦4桁の年月日。スラッシュ区切りでも入力できます。" value={garageDraft.issued_on_text} required onChange={(event) => changeGarageDate(event.target.value)} onBlur={() => { if (garageDraft.issued_on) setGarageDraft((current) => current && ({ ...current, issued_on_text: dateText(current.issued_on) })); }} /><input type="date" aria-label="カレンダーから発行日を選択" value={garageDraft.issued_on} onChange={(event) => changeGarageDate(event.target.value)} /></div></label>
+        <div className="operational-building-field" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setBuildingOptionsOpen(false); }}><span>ビル名</span><input type="search" role="combobox" aria-label="ビル名" aria-autocomplete="list" aria-expanded={buildingOptionsOpen} aria-controls="garage-building-options" aria-activedescendant={buildingOptionsOpen && filteredGarageAssets[buildingActiveIndex] ? `garage-building-${filteredGarageAssets[buildingActiveIndex].asset_id}` : undefined} placeholder="ビルコード・ビル名を入力" value={buildingSearch} onFocus={() => setBuildingOptionsOpen(true)} onClick={() => setBuildingOptionsOpen(true)} onChange={(event) => { setBuildingSearch(event.target.value); setBuildingOptionsOpen(true); setBuildingActiveIndex(0); setGarageDraft((current) => current && ({ ...current, asset_id: '', tenant_id: '', items: [emptyGarageItem()] })); }} onKeyDown={(event) => { if (event.key === 'Escape') setBuildingOptionsOpen(false); else if (event.key === 'ArrowDown') { event.preventDefault(); setBuildingOptionsOpen(true); setBuildingActiveIndex((index) => Math.max(0, Math.min(index + 1, filteredGarageAssets.length - 1))); } else if (event.key === 'ArrowUp') { event.preventDefault(); setBuildingActiveIndex((index) => Math.max(index - 1, 0)); } else if (event.key === 'Enter' && buildingOptionsOpen && filteredGarageAssets[buildingActiveIndex]) { event.preventDefault(); chooseGarageAsset(filteredGarageAssets[buildingActiveIndex]); } }} />{buildingOptionsOpen && <div id="garage-building-options" className="operational-building-options" role="listbox">{filteredGarageAssets.length ? filteredGarageAssets.map((asset, index) => <button type="button" role="option" aria-selected={index === buildingActiveIndex} id={`garage-building-${asset.asset_id}`} key={asset.asset_id} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseGarageAsset(asset)}>{garageAssetLabel(asset)}</button>) : <p>一致するビルがありません。</p>}</div>}</div>
+        <label>テナント名<select value={garageDraft.tenant_id} required disabled={!garageDraft.asset_id || garageTenantsLoading} onChange={(event) => setGarageDraft({ ...garageDraft, tenant_id: event.target.value, items: [emptyGarageItem()] })}><option value="">{garageTenantsLoading ? 'テナントを読み込み中…' : garageDraft.asset_id ? 'テナントを選択してください' : 'ビルを選択してください'}</option>{garageTenants.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}</option>)}</select></label><span aria-hidden="true" /><label>先方担当者<input value={garageDraft.contact_name} onChange={(event) => setGarageDraft({ ...garageDraft, contact_name: event.target.value })} /></label><label>電話番号<input type="tel" value={garageDraft.phone_number} onChange={(event) => setGarageDraft({ ...garageDraft, phone_number: event.target.value })} /></label>
+      </div>
       <div className="operational-garage-items">
         <div className="operational-garage-items-heading"><h3>駐車場契約と車両情報</h3><button type="button" onClick={() => setGarageDraft({ ...garageDraft, items: [...garageDraft.items, emptyGarageItem()] })}>＋ 枠を追加</button></div>
         {garageDraft.items.map((item) => <div className="operational-garage-row" key={item.id}>
-          <label>駐車場契約<select value={item.contractKey} required disabled={!garageDraft.asset_id || garageContractsLoading} onChange={(event) => { const selected = garageContracts.find((candidate) => contractKey(candidate) === event.target.value); updateGarageItem(item.id, { contractKey: event.target.value, vehicle_information: selected?.vehicle_information || '' }); }}><option value="">{garageContractsLoading ? '契約を読み込み中…' : garageDraft.asset_id ? '枠を選択してください' : 'ビルを選択してください'}</option>{[...new Set(garageContracts.map((candidate) => candidate.parking_type_name))].map((type) => <optgroup key={type} label={type}>{garageContracts.filter((candidate) => candidate.parking_type_name === type).map((candidate) => <option key={contractKey(candidate)} value={contractKey(candidate)} disabled={garageDraft.items.some((other) => other.id !== item.id && other.contractKey === contractKey(candidate))}>{candidate.space_number}・{candidate.tenant_name}</option>)}</optgroup>)}</select></label>
+          <label>駐車場契約<select value={item.contractKey} required disabled={!garageDraft.tenant_id || garageContractsLoading} onChange={(event) => { const selected = selectedTenantContracts.find((candidate) => contractKey(candidate) === event.target.value); updateGarageItem(item.id, { contractKey: event.target.value, vehicle_information: selected?.vehicle_information || '' }); }}><option value="">{garageContractsLoading ? '契約を読み込み中…' : garageDraft.tenant_id ? '枠を選択してください' : garageDraft.asset_id ? 'テナントを選択してください' : 'ビルを選択してください'}</option>{[...new Set(selectedTenantContracts.map((candidate) => candidate.parking_type_name))].map((type) => <optgroup key={type} label={type}>{selectedTenantContracts.filter((candidate) => candidate.parking_type_name === type).map((candidate) => <option key={contractKey(candidate)} value={contractKey(candidate)} disabled={garageDraft.items.some((other) => other.id !== item.id && other.contractKey === contractKey(candidate))}>{candidate.space_number}</option>)}</optgroup>)}</select></label>
           <label>車両情報<input value={item.vehicle_information} required onChange={(event) => updateGarageItem(item.id, { vehicle_information: event.target.value })} /></label>
           {garageDraft.items.length > 1 && <button type="button" className="operational-garage-remove" onClick={() => setGarageDraft({ ...garageDraft, items: garageDraft.items.filter((current) => current.id !== item.id) })}>削除</button>}
         </div>)}
-        {garageDraft.asset_id && !garageContractsLoading && !garageContracts.length && <p>選択したビルに有効な駐車場契約がありません。</p>}
+        {garageDraft.asset_id && garageDraft.issued_on && !garageContractsLoading && !garageContracts.length && <p>選択したビルには発行日から1カ月後までに有効な駐車場契約がありません。</p>}
+        {garageDraft.tenant_id && !garageContractsLoading && garageContracts.length > 0 && !selectedTenantContracts.length && <p>選択したテナントには、現在または今後開始する駐車場契約がありません。</p>}
       </div>
-      <div className="operational-garage-total"><span>合計 {garageDraft.items.filter((item) => item.contractKey).length}部</span><strong>請求金額（税抜） ¥{garageTotal.toLocaleString()}</strong></div>
+      <div className="operational-garage-total"><span>合計 {garageDraft.items.filter((item) => item.contractKey).length}部</span><strong>請求金額（税抜） {garageTotal.toLocaleString()}円</strong></div>
       <div className="operational-form-grid"><label className="operational-garage-notes">備考<input value={garageDraft.notes} onChange={(event) => setGarageDraft({ ...garageDraft, notes: event.target.value })} /></label></div>
       <p>担当者: {userName}</p>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="submit" disabled={saving}>{saving ? '保存中…' : '追加する'}</button></footer>
     </form></section></div>}
     {draft && !garage && <div className="operational-backdrop" onMouseDown={() => !saving && setDraft(null)}><section className="operational-modal" role="dialog" aria-modal="true" aria-label="カード発注履歴を追加" onMouseDown={(event) => event.stopPropagation()}><header><h2>カード発注履歴を追加</h2><button type="button" onClick={() => setDraft(null)} aria-label="閉じる">×</button></header><form onSubmit={(event) => void save(event)}><div className="operational-form-grid">{cardFields.map(([key, label, type]) => <label key={key}>{label}{type === "select" ? <select value={draft[key]} required onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="">選択してください</option><option>発行</option><option>抹消</option></select> : key === "building_name" ? <select value={draft[key]} required onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="">ビルを選択</option>{prices.map((price) => <option key={price.building_name}>{price.building_name}</option>)}</select> : <input type={type} value={draft[key]} min={type === "number" ? 1 : undefined} required={["ordered_on", "tenant_name", "quantity"].includes(key)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />}</label>)}</div><p>担当者: {userName}　テナント請求額（税抜）: {total == null ? "単価未設定" : `¥${total.toLocaleString()}`}</p>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="button" onClick={() => setDraft(null)}>キャンセル</button><button type="submit" disabled={saving}>{saving ? "保存中…" : "追加する"}</button></footer></form></section></div>}
-    {invoiceId && <div className="operational-backdrop" onMouseDown={() => !saving && setInvoiceId(null)}><section className="operational-modal operational-date-modal" role="dialog" aria-modal="true" aria-label="請求日を登録" onMouseDown={(event) => event.stopPropagation()}><header><h2>請求日を登録</h2><button type="button" onClick={() => setInvoiceId(null)} aria-label="閉じる">×</button></header><p>請求書を発行した日を入力してください。</p><input type="date" value={invoiceDate} onChange={(event) => setInvoiceDate(event.target.value)} /><footer><button type="button" onClick={() => setInvoiceId(null)}>キャンセル</button><button type="button" disabled={!invoiceDate || saving} onClick={() => void setIssuedDate()}>保存</button></footer></section></div>}
   </section>;
 }

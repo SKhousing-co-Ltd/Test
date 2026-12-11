@@ -6,6 +6,7 @@
 .invoice-csv-table tbody tr.invoice-start-row:not(:first-child) td { border-top-color: #cfdbe8; }.invoice-csv-table tbody tr.invoice-continuation-row td { border-top-color: transparent; }
 .invoice-csv-table col.invoice-drag-column { width: 36px; }
 .invoice-csv-table td.invoice-drag-cell { width: 36px !important; padding: 0; border-top-color: #cfdbe8; background: #f8fbfe; text-align: center; vertical-align: middle; }
+.invoice-csv-table .spot-row-checkbox { width: 16px; height: 16px; margin: 0; padding: 0; cursor: pointer; accent-color: #2870b7; }
 .invoice-drag-handle { display: inline-block; padding: 8px 5px; color: #91a2b5; font-weight: 800; letter-spacing: -2px; cursor: grab; user-select: none; }
 .invoice-drag-handle:active { cursor: grabbing; }
 .invoice-line-cell { display: flex; align-items: center; gap: 3px; min-width: 0; }
@@ -45,6 +46,7 @@
 
 /* 列ごとの文字ぞろえです。 */
 .invoice-csv-table td.invoice-cell-right input { text-align: right; }
+.invoice-csv-table td.invoice-cell-right { text-align: right; }
 .invoice-csv-table td.invoice-cell-center input, .invoice-csv-table td.invoice-cell-center select { text-align: center; }
 .invoice-total-row th:nth-child(2) { z-index: 4; overflow: visible; text-align: left; }
 .invoice-total-row th:nth-child(2) .invoice-total-label { position: absolute; top: 50%; left: 5px; transform: translateY(-50%); white-space: nowrap; }
@@ -140,15 +142,6 @@
 .invoice-manual-line-cell { display: flex; align-items: center; gap: 3px; }
 .invoice-manual-line-cell input { min-width: 0; }
 .invoice-manual-line-cell button { flex: 0 0 auto; padding: 3px; border: 0; color: #b34b4b; background: transparent; font: inherit; font-size: 10px; cursor: pointer; }
-.spot-monthly-layout .spot-invoice-create { display:flex;align-items:center;gap:8px;flex-wrap:wrap }
-.spot-monthly-layout .spot-invoice-create select { min-width:240px;min-height:36px;padding:6px 9px;border:1px solid #c9d8e6;border-radius:5px }
-.spot-invoice-table { min-width:2100px }
-.spot-invoice-table td:nth-child(3),.spot-invoice-table th:nth-child(3){min-width:210px}
-.spot-invoice-table td:nth-child(8),.spot-invoice-table th:nth-child(8){min-width:190px}
-.spot-invoice-table td:nth-child(9),.spot-invoice-table th:nth-child(9){min-width:170px}
-.spot-invoice-table td:last-child,.spot-invoice-table th:last-child{min-width:125px}
-.spot-invoice-table .invoice-issue-state label{display:grid;gap:3px;font-size:10px}
-.spot-invoice-table .invoice-issue-state input{width:105px;padding:3px;border:1px solid #c9d8e6;border-radius:4px}
 
 .invoice-line-delete-button { flex: 0 0 auto; padding: 3px 7px; border: 1px solid #b9cddf; border-radius: 4px; background: #fff; color: #426887; font: inherit; font-size: 11px; cursor: pointer; }
 .invoice-line-delete-button:hover, .invoice-line-delete-button:focus-visible { border-color: #7eb2e6; background: #f3f8fd; }
