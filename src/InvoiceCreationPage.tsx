@@ -5,7 +5,7 @@ import {
   applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, sortInvoiceCardsByTenants, taxCategories,
   type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice,
 } from './utils/invoiceSheet';
-import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
+import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
 import { buildBtobInvoiceCsv } from './utils/btobInvoiceCsv';
 import { mergeRecurringInvoiceRows, removeManualInvoiceRow } from './utils/recurringInvoiceRows';
 import { inheritInvoiceLineOrder, moveInvoiceLineBefore } from './utils/invoiceLineOrder';
@@ -80,6 +80,7 @@ export function InvoiceCreationPage(props: { propertyId: string; propertyName: s
 
 function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: { propertyId: string; propertyName: string; period: BillingPeriod; modeButtons: ReactNode }) {
   const [rows, setRowsState] = useState<InvoiceRow[]>([]);
+  const [billingCodeIds, setBillingCodeIds] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -222,7 +223,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
       try {
         // 最新データから作れなくても（レントロールの読み込み失敗など）、保存した内容は開けるようにします。
         const previousDate = new Date(calendarYear, period.month - 2, 1);
-        const [builtResult, savedResult, orderResult, previousResult, lineItemsResult, recurringResult, chargeTypesResult] = await Promise.allSettled([
+        const [builtResult, savedResult, orderResult, previousResult, lineItemsResult, recurringResult, chargeTypesResult, billingCodesResult, codeOrderResult] = await Promise.allSettled([
           buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month),
           loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month),
           loadSavedTenantOrder(supabase, propertyId),
@@ -230,6 +231,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
           supabase.from('asset_billing_line_item').select('line_item_name, display_name, billing_charge_type_id').eq('asset_id', propertyId).eq('is_active', true).order('sort_order'),
           supabase.from('tenant_invoice_sheet').select('sheet,billing_month').eq('asset_id', propertyId).lt('billing_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`).order('billing_month', { ascending: false }),
           supabase.from('billing_charge_type').select('billing_charge_type_id, charge_type_name').eq('is_active', true),
+          supabase.from('billing_code').select('billing_code_id,issue_code').eq('property_id', propertyId).eq('is_active', true),
+          loadSavedBillingCodeOrder(supabase, propertyId),
         ]);
         if (cancelled) return;
         if (savedResult.status === 'rejected') throw savedResult.reason;
@@ -273,10 +276,14 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
           : recurringSheet;
         const inheritedPreviousNotes = sourceSheet.rows.some((row, index) => row.values[20] !== selectedSourceSheet.rows[index]?.values[20]);
         const tenantIds = orderResult.status === 'fulfilled' ? orderResult.value.sort((left, right) => left.sort_order - right.sort_order).map((item) => item.tenant_id) : [];
+        if (codeOrderResult.status === 'rejected') throw codeOrderResult.reason;
+        const codeIds = new Map(billingCodesResult.status === 'fulfilled' ? (billingCodesResult.value.data ?? []).map((code) => [code.billing_code_id, code.issue_code] as const) : []);
+        setBillingCodeIds(Object.fromEntries([...codeIds].map(([id, code]) => [code, id])));
+        const codeRank = new Map(codeOrderResult.value.map((item) => [codeIds.get(item.billing_code_id) ?? '', item.sort_order]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, orderedSheet.rows);
         const displayRows = currentNames.map((row, index) => orderedSheet.invoiceStatuses?.[row.invoiceKey] ? orderedSheet.rows[index] : row);
         if (cancelled) return;
-        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? sortInvoiceCardsByTenants(displayRows, tenantIds) : orderInvoiceCardsByTenants(displayRows, tenantIds)).map((row) => {
+        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? sortInvoiceCardsByTenants(displayRows, tenantIds, codeRank) : orderInvoiceCardsByTenants(displayRows, tenantIds, codeRank)).map((row) => {
           if (!row.id.includes(':manual:') || row.sourceSpotId) return row;
           const chargeType = chargeTypeByItem[row.values[11]] ?? row.chargeType;
           const legacyOption = manualPeriodOptions.find((option) => option.label && option.label === row.values[10]);
@@ -625,7 +632,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
     const mergedKeys = currentKeys.map((key) => visibleSet.has(key) ? nextVisibleKeys[visibleIndex++] : key);
     const nextRows = reorderInvoiceCards(rows, mergedKeys);
     setRows(() => nextRows); endInvoiceDrag(); setNotice('請求書とテナントの並び順を保存しています…'); setError('');
-    try { await saveTenantOrder(supabase, propertyId, nextRows.map((row) => row.tenantId)); setNotice('並び順を変更しました。請求書の内容は「保存」で確定してください。'); }
+    try { await saveTenantOrder(supabase, propertyId, nextRows.map((row) => row.tenantId)); await saveBillingCodeOrder(supabase, propertyId, nextRows.map((row) => billingCodeIds[row.values[1]])); setNotice('並び順を変更しました。請求書の内容は「保存」で確定してください。'); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'テナント並び順を保存できませんでした'); setNotice(''); }
   };
   const invoiceLevelColumns = new Set([0, 1, 2, 4, 5, 6, 7, invoiceNoteColumn]);

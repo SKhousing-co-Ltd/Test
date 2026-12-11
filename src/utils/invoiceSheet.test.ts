@@ -87,3 +87,10 @@ test('発行済み請求書もテナント順に並べ、請求書番号は維�
   const ordered = sortInvoiceCardsByTenants([first, second], ['T2', 'T1']);
   assert.deepEqual(ordered.map((row) => [row.invoiceKey, row.values[0]]), [['T2:C2', '19'], ['T1:C1', '18']]);
 });
+
+test('同一テナントの複数請求コードは保存したコード順で並ぶ', () => {
+  const fixed = line('T1:C1', 0, '20,000', '課税', '駐車料', { 1: '4136', 0: '1' });
+  const variable = line('T1:C2', 0, '10,000', '課税', 'その他', { 1: '4135', 0: '18' });
+  const codeRank = new Map([['4135', 0], ['4136', 1]]);
+  assert.deepEqual(sortInvoiceCardsByTenants([fixed, variable], ['T1'], codeRank).map((row) => [row.values[1], row.values[0]]), [['4135', '18'], ['4136', '1']]);
+});

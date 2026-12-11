@@ -3,7 +3,7 @@ import { supabase } from './lib/supabase';
 import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
 import { mergeRecurringInvoiceRows } from './utils/recurringInvoiceRows';
 import type { BillingPeriod } from './TenantBillingControls';
-import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
+import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
 import { monthStart, spotInvoicesForMonth } from './utils/spotInvoices';
 import { RevenuePostingPanel } from './RevenuePostingPanel';
 import { PaymentReconciliationPanel } from './PaymentReconciliationPanel';
@@ -32,6 +32,7 @@ const loadColumnWidths = (): Record<ColumnWidthKey, number> => {
 
 export function BillingStatementPage({ kind, propertyId, propertyName, period, canEdit }: { kind: StatementKind; propertyId: string; propertyName: string; period: BillingPeriod; canEdit: boolean }) {
   const [rows, setRows] = useState<StatementRow[]>([]);
+  const [billingCodeIds, setBillingCodeIds] = useState<Record<string, string>>({});
   const [spotRows, setSpotRows] = useState<StatementRow[]>([]);
   const [includeSpots, setIncludeSpots] = useState(false);
   const [invoiceSheet, setInvoiceSheet] = useState<InvoiceSheet | null>(null);
@@ -63,7 +64,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
       if (!supabase || !propertyId) { setRows([]); setChargeTypes([]); setLoading(false); return; }
       setLoading(true); setError('');
       try {
-        const [lineItemResult, typeResult, saved, savedOrder, recurringResult, spotResult, codeResult] = await Promise.all([
+        const [lineItemResult, typeResult, saved, savedOrder, recurringResult, spotResult, codeResult, savedCodeOrder] = await Promise.all([
           supabase.from('asset_billing_line_item').select('billing_charge_type_id, line_item_name, display_name').eq('asset_id', propertyId).eq('is_active', true),
           supabase.from('billing_charge_type').select('billing_charge_type_id, charge_type_name, sort_order').eq('is_active', true).order('sort_order'),
           loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month),
@@ -71,11 +72,15 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
           supabase.from('tenant_invoice_sheet').select('sheet,billing_month').eq('asset_id', propertyId).lt('billing_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`).order('billing_month', { ascending: false }),
           supabase.from('tenant_invoice_sheet').select('sheet').eq('asset_id', propertyId),
           supabase.from('billing_code').select('billing_code_id,tenant_id,issue_code,recipient_name,invoice_display_name,tenant:tenant_master(tenant_name)').eq('property_id', propertyId).eq('is_active', true).order('issue_code'),
+          loadSavedBillingCodeOrder(supabase, propertyId),
         ]);
         if (lineItemResult.error || typeResult.error) throw new Error(`明細項目の請求種別を読み込めませんでした: ${lineItemResult.error?.message ?? typeResult.error?.message}`);
         if (recurringResult.error) throw new Error(`継続明細を読み込めませんでした: ${recurringResult.error.message}`);
         if (spotResult.error) throw new Error(`スポット請求書を読み込めませんでした: ${spotResult.error.message}`);
         if (codeResult.error) throw new Error(`テナントコードを読み込めませんでした: ${codeResult.error.message}`);
+        const billingCodes = codeResult.data as unknown as StatementBillingCode[];
+        const codeIds = Object.fromEntries(billingCodes.map((code) => [code.issue_code, code.billing_code_id]));
+        setBillingCodeIds(codeIds);
         const rawBaseSheet = saved?.sheet.rows.length ? saved.sheet : { ...(await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet, spotInvoices: saved?.sheet.spotInvoices ?? [] };
         const baseSheet = saved && rawBaseSheet.rows.some((row) => row.sourceContractId) && !Object.values(rawBaseSheet.invoiceStatuses ?? {}).some((status) => status.state === 'issued')
           ? alignCrossBillingRows(rawBaseSheet, (await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet)
@@ -85,6 +90,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const usedTypeIds = new Set(((lineItemResult.data ?? []) as BillingLineItem[]).map((item) => item.billing_charge_type_id));
         setChargeTypes(((typeResult.data ?? []) as ChargeType[]).filter((type) => usedTypeIds.has(type.billing_charge_type_id)));
         const tenantRank = new Map(savedOrder.sort((left, right) => left.sort_order - right.sort_order).map((item, index) => [item.tenant_id, index]));
+        const codeRank = new Map(savedCodeOrder.map((item) => [item.billing_code_id, item.sort_order]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, sheet.rows);
         const resolvedRows = await resolveCrossAssetRows(supabase, propertyId, calendarYear, period.month, currentNames.map((row, index) => sheet.invoiceStatuses?.[row.invoiceKey] ? sheet.rows[index] : row));
         const typeNames = new Map(((typeResult.data ?? []) as ChargeType[]).map((type) => [type.billing_charge_type_id, type.charge_type_name]));
@@ -97,7 +103,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
         const issuedTotal = statementRows(displayRows.filter((row) => !row.billedByAssetId)).reduce((sum, row) => sum + row.total, 0);
         setCrossBillingAdjustment(issuedTotal - physicalTotal);
-        setRows(includeUnbilledCodes(statementRows(physicalRows), codeResult.data as unknown as StatementBillingCode[]).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER)));
+        setRows(includeUnbilledCodes(statementRows(physicalRows), billingCodes).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(codeIds[left.code]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(codeIds[right.code]) ?? Number.MAX_SAFE_INTEGER)));
         const matchingSpots = spotInvoicesForMonth((spotResult.data ?? []).map((record) => record.sheet as InvoiceSheet), monthStart(calendarYear, period.month));
         setSpotRows(matchingSpots.filter((spot) => spot.state !== 'draft').flatMap((spot) => statementRows(spot.rows)));
         setInvoiceSheet({ ...sheet, rows: displayRows });
@@ -130,7 +136,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
     if (dragIndex === null || dropBefore === null || dropBefore === dragIndex || dropBefore === dragIndex + 1 || !supabase) { endDrag(); return; }
     const next = moveBefore(rows, dragIndex, dropBefore);
     setRows(next); endDrag(); setNotice('並び順を保存しています…'); setError('');
-    try { await saveTenantOrder(supabase, propertyId, next.map((row) => row.tenantId)); setNotice('テナント並び順を保存しました。'); }
+    try { await saveTenantOrder(supabase, propertyId, next.map((row) => row.tenantId)); await saveBillingCodeOrder(supabase, propertyId, next.map((row) => billingCodeIds[row.code])); setNotice('テナント並び順を保存しました。'); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'テナント並び順を保存できませんでした'); setNotice(''); }
   };
 

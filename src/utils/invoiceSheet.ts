@@ -143,19 +143,19 @@ export function reorderInvoiceCards(rows: InvoiceRow[], invoiceKeys: string[]): 
   });
 }
 
-export function orderInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[]): InvoiceRow[] {
+export function orderInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[], codeRank = new Map<string, number>()): InvoiceRow[] {
   const rank = new Map(tenantIds.map((tenantId, index) => [tenantId, index]));
   const cards = [...new Map(rows.map((row) => [row.invoiceKey, row])).values()];
-  cards.sort((left, right) => (rank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER));
+  cards.sort((left, right) => (rank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(left.values[1]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(right.values[1]) ?? Number.MAX_SAFE_INTEGER));
   return reorderInvoiceCards(rows, cards.map((row) => row.invoiceKey));
 }
 
 // 発行済み請求書の番号を変えず、表示順だけを共通のテナント順に揃えます。
-export function sortInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[]): InvoiceRow[] {
+export function sortInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[], codeRank = new Map<string, number>()): InvoiceRow[] {
   const rank = new Map(tenantIds.map((tenantId, index) => [tenantId, index]));
   const groups = new Map<string, InvoiceRow[]>();
   for (const row of rows) groups.set(row.invoiceKey, [...(groups.get(row.invoiceKey) ?? []), row]);
-  return [...groups.values()].sort((left, right) => (rank.get(left[0].tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right[0].tenantId) ?? Number.MAX_SAFE_INTEGER)).flat();
+  return [...groups.values()].sort((left, right) => (rank.get(left[0].tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right[0].tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(left[0].values[1]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(right[0].values[1]) ?? Number.MAX_SAFE_INTEGER)).flat();
 }
 
 // 保存済みの請求書に、確定後に追加された0円の電気代増額分だけを補います。
