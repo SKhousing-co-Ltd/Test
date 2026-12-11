@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { supabase } from './lib/supabase';
-import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementRow } from './utils/invoiceSheet';
+import { alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
 import { mergeRecurringInvoiceRows } from './utils/recurringInvoiceRows';
 import type { BillingPeriod } from './TenantBillingControls';
 import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
@@ -63,17 +63,19 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
       if (!supabase || !propertyId) { setRows([]); setChargeTypes([]); setLoading(false); return; }
       setLoading(true); setError('');
       try {
-        const [lineItemResult, typeResult, saved, savedOrder, recurringResult, spotResult] = await Promise.all([
+        const [lineItemResult, typeResult, saved, savedOrder, recurringResult, spotResult, codeResult] = await Promise.all([
           supabase.from('asset_billing_line_item').select('billing_charge_type_id, line_item_name, display_name').eq('asset_id', propertyId).eq('is_active', true),
           supabase.from('billing_charge_type').select('billing_charge_type_id, charge_type_name, sort_order').eq('is_active', true).order('sort_order'),
           loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month),
           loadSavedTenantOrder(supabase, propertyId),
           supabase.from('tenant_invoice_sheet').select('sheet,billing_month').eq('asset_id', propertyId).lt('billing_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`).order('billing_month', { ascending: false }),
           supabase.from('tenant_invoice_sheet').select('sheet').eq('asset_id', propertyId),
+          supabase.from('billing_code').select('billing_code_id,tenant_id,issue_code,recipient_name,invoice_display_name,tenant:tenant_master(tenant_name)').eq('property_id', propertyId).eq('is_active', true).order('issue_code'),
         ]);
         if (lineItemResult.error || typeResult.error) throw new Error(`明細項目の請求種別を読み込めませんでした: ${lineItemResult.error?.message ?? typeResult.error?.message}`);
         if (recurringResult.error) throw new Error(`継続明細を読み込めませんでした: ${recurringResult.error.message}`);
         if (spotResult.error) throw new Error(`スポット請求書を読み込めませんでした: ${spotResult.error.message}`);
+        if (codeResult.error) throw new Error(`テナントコードを読み込めませんでした: ${codeResult.error.message}`);
         const rawBaseSheet = saved?.sheet.rows.length ? saved.sheet : { ...(await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet, spotInvoices: saved?.sheet.spotInvoices ?? [] };
         const baseSheet = saved && rawBaseSheet.rows.some((row) => row.sourceContractId) && !Object.values(rawBaseSheet.invoiceStatuses ?? {}).some((status) => status.state === 'issued')
           ? alignCrossBillingRows(rawBaseSheet, (await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet)
@@ -95,7 +97,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
         const issuedTotal = statementRows(displayRows.filter((row) => !row.billedByAssetId)).reduce((sum, row) => sum + row.total, 0);
         setCrossBillingAdjustment(issuedTotal - physicalTotal);
-        setRows(statementRows(physicalRows).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER)));
+        setRows(includeUnbilledCodes(statementRows(physicalRows), codeResult.data as unknown as StatementBillingCode[]).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER)));
         const matchingSpots = spotInvoicesForMonth((spotResult.data ?? []).map((record) => record.sheet as InvoiceSheet), monthStart(calendarYear, period.month));
         setSpotRows(matchingSpots.filter((spot) => spot.state !== 'draft').flatMap((spot) => statementRows(spot.rows)));
         setInvoiceSheet({ ...sheet, rows: displayRows });
@@ -141,6 +143,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   const visibleRows = includeSpots ? allRows : rows;
   const spotKeys = new Set(spotRows.map((row) => row.key));
   const columnTotals = useMemo(() => columns.map((column) => visibleRows.reduce((sum, row) => sum + (row.amounts[column.key] ?? 0), 0)), [visibleRows, columns]);
+  const columnCounts = useMemo(() => columns.map((column) => visibleRows.reduce((sum, row) => sum + (row.counts[column.key] ?? 0), 0)), [visibleRows, columns]);
   const subtotal = visibleRows.reduce((sum, row) => sum + row.subtotal, 0);
   const tax = visibleRows.reduce((sum, row) => sum + row.tax, 0);
   const total = visibleRows.reduce((sum, row) => sum + row.total, 0);
@@ -169,7 +172,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         <td className="numeric">{amount(row.subtotal)}</td><td className="numeric">{amount(row.tax)}</td><td className="numeric total">{amount(row.total)}</td>
         {kind === 'payment' && <><td className="numeric">{amount(paymentDisplay[row.key]?.unpaid ?? row.total)}</td><td className="numeric">{amount(paymentDisplay[row.key]?.received ?? 0)}</td><td>{paymentDisplay[row.key]?.dates.map((date) => date.replace(/-/g, '/')).join('・') || '—'}</td></>}
       </tr>)}{!loading && !visibleRows.length && <tr><td colSpan={columnCount + 1} className="billing-statement-empty">請求書がありません。</td></tr>}</tbody>
-      <tfoot>{visibleRows.length > 0 && <><tr><th colSpan={4}>合計</th>{columnTotals.map((value, index) => <th className="numeric" key={columns[index].key}>{amount(value)}</th>)}<th className="numeric">{amount(subtotal)}</th><th className="numeric">{amount(tax)}</th><th className="numeric total">{amount(total)}</th>{kind === 'payment' && <><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.unpaid ?? row.total), 0))}</th><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0))}</th><th>—</th></>}</tr>{crossBillingAdjustment !== 0 && <tr><th colSpan={4 + columns.length + 2}>発行金額合計</th><th className="numeric total">{amount(total + crossBillingAdjustment)}</th>{kind === 'payment' && <th colSpan={3} />}</tr>}</>}</tfoot>
+      <tfoot>{visibleRows.length > 0 && <><tr><th colSpan={4}>合計</th>{columnTotals.map((value, index) => <th className="numeric" key={columns[index].key}>{amount(value)}{/駐車|駐輪/.test(columns[index].key) && <small className="statement-count-total">{columnCounts[index].toLocaleString('ja-JP')}台</small>}</th>)}<th className="numeric">{amount(subtotal)}</th><th className="numeric">{amount(tax)}</th><th className="numeric total">{amount(total)}</th>{kind === 'payment' && <><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.unpaid ?? row.total), 0))}</th><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0))}</th><th>—</th></>}</tr>{crossBillingAdjustment !== 0 && <tr><th colSpan={4 + columns.length + 2}>発行金額合計</th><th className="numeric total">{amount(total + crossBillingAdjustment)}</th>{kind === 'payment' && <th colSpan={3} />}</tr>}</>}</tfoot>
     </table></div>
   </section>;
 }

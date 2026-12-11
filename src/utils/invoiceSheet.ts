@@ -150,6 +150,14 @@ export function orderInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string
   return reorderInvoiceCards(rows, cards.map((row) => row.invoiceKey));
 }
 
+// 発行済み請求書の番号を変えず、表示順だけを共通のテナント順に揃えます。
+export function sortInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[]): InvoiceRow[] {
+  const rank = new Map(tenantIds.map((tenantId, index) => [tenantId, index]));
+  const groups = new Map<string, InvoiceRow[]>();
+  for (const row of rows) groups.set(row.invoiceKey, [...(groups.get(row.invoiceKey) ?? []), row]);
+  return [...groups.values()].sort((left, right) => (rank.get(left[0].tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right[0].tenantId) ?? Number.MAX_SAFE_INTEGER)).flat();
+}
+
 // 保存済みの請求書に、確定後に追加された0円の電気代増額分だけを補います。
 // 金額が変わらないため従来の合計比較では検知できませんが、請求対象なら0円でも明細行が必要です。
 export function mergeMissingZeroSurchargeRows(saved: InvoiceSheet, latest: InvoiceSheet): InvoiceSheet {
@@ -757,7 +765,7 @@ export async function saveInvoiceSheet(client: SupabaseClient, propertyId: strin
 // 請求書1通を明細の1行にします。請求種別ごとの金額は明細の金額を請求種別で合計し、税抜・消費税・税込は請求書の金額を使います。
 export type StatementRow = {
   key: string; tenantId: string; code: string; floor: string; tenantName: string;
-  amounts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
+  amounts: Record<string, number>; counts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
 };
 export function statementRows(rows: InvoiceRow[]): StatementRow[] {
   const result = new Map<string, StatementRow>();
@@ -766,12 +774,31 @@ export function statementRows(rows: InvoiceRow[]): StatementRow[] {
     if (!statement) {
       statement = {
         key: row.invoiceKey, tenantId: row.tenantId, code: row.values[1], floor: row.floor, tenantName: row.settlementUnitId ? `敷金精算（${row.tenantName}）` : row.values[2] || row.tenantName,
-        amounts: {}, subtotal: numberValue(row.values[5]), tax: numberValue(row.values[6]), total: numberValue(row.values[7]), dueDate: row.values[4],
+        amounts: {}, counts: {}, subtotal: numberValue(row.values[5]), tax: numberValue(row.values[6]), total: numberValue(row.values[7]), dueDate: row.values[4],
       };
       result.set(row.invoiceKey, statement);
     }
     const chargeType = row.chargeType ?? '';
     statement.amounts[chargeType] = (statement.amounts[chargeType] ?? 0) + numberValue(row.values[15]);
+    if (/駐車|駐輪/.test(chargeType)) statement.counts[chargeType] = (statement.counts[chargeType] ?? 0) + numberValue(row.values[12]);
   }
   return [...result.values()];
+}
+
+export type StatementBillingCode = { billing_code_id: string; tenant_id: string | null; issue_code: string; recipient_name: string; invoice_display_name: string | null; tenant?: { tenant_name: string } | { tenant_name: string }[] | null };
+
+export function includeUnbilledCodes(rows: StatementRow[], codes: StatementBillingCode[]): StatementRow[] {
+  const countsByTenant = new Map<string, number>();
+  for (const code of codes) if (code.tenant_id) countsByTenant.set(code.tenant_id, (countsByTenant.get(code.tenant_id) ?? 0) + 1);
+  const existing = new Set(rows.map((row) => row.code));
+  const result = [...rows];
+  for (const code of codes) {
+    if (!code.tenant_id || (countsByTenant.get(code.tenant_id) ?? 0) < 2 || existing.has(code.issue_code)) continue;
+    const tenant = Array.isArray(code.tenant) ? code.tenant[0] : code.tenant;
+    const sibling = [...result].reverse().find((row) => row.tenantId === code.tenant_id);
+    const index = sibling ? result.findIndex((row) => row.key === sibling.key) + 1 : result.length;
+    result.splice(index, 0, { key: `unbilled:${code.billing_code_id}`, tenantId: code.tenant_id, code: code.issue_code, floor: sibling?.floor ?? '', tenantName: code.invoice_display_name || code.recipient_name || tenant?.tenant_name || '', amounts: {}, counts: {}, subtotal: 0, tax: 0, total: 0, dueDate: '' });
+    existing.add(code.issue_code);
+  }
+  return result;
 }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
 import {
-  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, taxCategories,
+  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, sortInvoiceCardsByTenants, taxCategories,
   type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice,
 } from './utils/invoiceSheet';
 import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
@@ -276,8 +276,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, orderedSheet.rows);
         const displayRows = currentNames.map((row, index) => orderedSheet.invoiceStatuses?.[row.invoiceKey] ? orderedSheet.rows[index] : row);
         if (cancelled) return;
-        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? displayRows : orderInvoiceCardsByTenants(displayRows, tenantIds)).map((row) => {
-          if (!row.id.includes(':manual:')) return row;
+        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? sortInvoiceCardsByTenants(displayRows, tenantIds) : orderInvoiceCardsByTenants(displayRows, tenantIds)).map((row) => {
+          if (!row.id.includes(':manual:') || row.sourceSpotId) return row;
           const chargeType = chargeTypeByItem[row.values[11]] ?? row.chargeType;
           const legacyOption = manualPeriodOptions.find((option) => option.label && option.label === row.values[10]);
           if (!legacyOption) return chargeType === row.chargeType ? row : { ...row, chargeType };
@@ -573,7 +573,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
   const updatePeriodText = (rowId: string, value: string) => {
     setPeriodPatternByRow((current) => { const next = { ...current }; delete next[rowId]; return next; });
     setRows((current) => current.map((row) => row.id === rowId
-      ? row.id.includes(':manual:')
+      ? row.id.includes(':manual:') && !row.sourceSpotId
         ? { ...row, manualPeriodOffset: value === '' ? null : Number(value), values: row.values.map((cell, index) => index === 10 ? manualPeriodText(calendarYear, period.month, value === '' ? null : Number(value)) : cell) }
         : { ...row, values: row.values.map((cell, index) => index === 10 ? value : cell) }
       : row));
@@ -638,8 +638,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
   const cellEditor = (row: InvoiceRow, column: number, summary: InvoiceRow) => {
     const issued = approvalPending || invoiceStatuses[row.invoiceKey]?.state === 'issued';
     if (column === 2) return <div className="invoice-name-subject" ref={editingSubjectInvoiceKey === row.invoiceKey ? subjectEditorRef : undefined}><button type="button" className="invoice-company-name" aria-label={`${summary.values[2]}の件名を編集`} aria-expanded={editingSubjectInvoiceKey === row.invoiceKey} disabled={issued} onClick={() => setEditingSubjectInvoiceKey((current) => current === row.invoiceKey ? null : row.invoiceKey)}>{summary.values[2]}</button>{editingSubjectInvoiceKey === row.invoiceKey && !issued && <div className="invoice-subject-editor"><label>請求書の件名<input aria-label={`${summary.values[2]}の件名`} value={summary.values[3]} onChange={(event) => updateSubject(row.invoiceKey, event.target.value)} /></label></div>}</div>;
-    if (column === 10) return row.id.includes(':manual:') ? <select className="invoice-due-pattern" aria-label={`明細項目１ ${row.id}`} value={String(row.manualPeriodOffset ?? manualPeriodOptions.find((option) => option.label === row.values[10])?.offset ?? '')} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)}>{manualPeriodOptions.map((option) => <option key={option.label} value={option.offset ?? ''}>{manualPeriodText(calendarYear, period.month, option.offset)}</option>)}</select> : <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)} />;
-    if (column === 11) return <div className="invoice-line-cell"><span className="invoice-line-drag-handle" draggable={!issued && lineItem1Filter === null && lineItem2Filter === null} title="この明細をドラッグして並べ替え" aria-label={`${row.values[11]}をドラッグして並べ替え`} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); setDragLineId(row.id); setDropLine(null); }} onDragEnd={endLineDrag}>⋮⋮</span>{row.id.includes(':manual:') ? <><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && !row.guaranteeFeeId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" className="invoice-line-delete-button" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</> : <input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />}</div>;
+    if (column === 10) return row.id.includes(':manual:') && !row.sourceSpotId ? <select className="invoice-due-pattern" aria-label={`明細項目１ ${row.id}`} value={String(row.manualPeriodOffset ?? manualPeriodOptions.find((option) => option.label === row.values[10])?.offset ?? '')} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)}>{manualPeriodOptions.map((option) => <option key={option.label} value={option.offset ?? ''}>{manualPeriodText(calendarYear, period.month, option.offset)}</option>)}</select> : <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)} />;
+    if (column === 11) return <div className="invoice-line-cell"><span className="invoice-line-drag-handle" draggable={!issued && lineItem1Filter === null && lineItem2Filter === null} title="この明細をドラッグして並べ替え" aria-label={`${row.values[11]}をドラッグして並べ替え`} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); setDragLineId(row.id); setDropLine(null); }} onDragEnd={endLineDrag}>⋮⋮</span>{row.id.includes(':manual:') && !row.sourceSpotId ? <><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && !row.guaranteeFeeId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" className="invoice-line-delete-button" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</> : <input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />}</div>;
     // 税区分は課税・非課税・不課税から選びます。課税の明細だけ税率10%で、消費税の対象になります。
     if (column === 18) return <select className="invoice-due-pattern" aria-label={`税区分 ${row.id}`} value={row.values[18]} disabled={issued} onChange={(event) => updateCell(row.id, 18, event.target.value)}>{!taxCategories.includes(row.values[18] as (typeof taxCategories)[number]) && <option value={row.values[18]}>{row.values[18] || '未設定'}</option>}{taxCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select>;
     if (column === invoiceNoteColumn) return <span className="invoice-note-display">{summary.values[invoiceNoteColumn]}</span>;
