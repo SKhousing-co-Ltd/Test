@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { beginSpotReissue, changeSpotPostingMonth, issueSpot, selectedSpotRows, spotInvoicesForMonth, visibleSpotInvoices } from './spotInvoices.ts';
+import { applyGarageOtherBillingCode, beginSpotReissue, changeSpotPostingMonth, issueSpot, selectedSpotRows, spotInvoicesForMonth, visibleSpotInvoices } from './spotInvoices.ts';
 import type { InvoiceRow, InvoiceSheet, SpotInvoice } from './invoiceSheet.ts';
 
 const row = (id: string): InvoiceRow => {
@@ -41,6 +41,20 @@ test('車庫証明は最終確定月より後に表示し、確定した月の�
   const issued = issueSpot({ ...pending, postingMonth: '2027-01-01' }, '2027-01-15T00:00:00Z');
   assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-01-01', '2027-01-01').map((item) => item.id), ['garage']);
   assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-02-01', '2027-01-01'), []);
+});
+
+test('未確定の車庫証明スポット行を「その他」の請求コードへ表示し直す', () => {
+  const garage = spot('garage-code', '');
+  garage.rows[0].garageCertificateRecordId = 'record';
+  garage.rows[0].values[1] = '4135';
+  garage.rows[0].values[2] = '変動費の請求先';
+  const code = { issue_code: '4136', invoice_display_name: '固定費の請求先', recipient_name: 'テナント', invoice_subject: null };
+  const updated = applyGarageOtherBillingCode(garage, code);
+  assert.equal(updated.rows[0].values[1], '4136');
+  assert.equal(updated.rows[0].values[2], '固定費の請求先');
+  assert.equal(updated.rows[0].values[3], '');
+  assert.equal(garage.rows[0].values[1], '4135');
+  assert.equal(applyGarageOtherBillingCode(issueSpot(garage, '2026-12-11'), code).rows[0].values[1], '4135');
 });
 
 test('選択した明細だけを分け、残る先頭行にも請求書情報を引き継ぐ', () => {

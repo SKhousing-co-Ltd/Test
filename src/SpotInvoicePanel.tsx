@@ -4,7 +4,7 @@ import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
 import { buildBtobInvoiceCsv } from './utils/btobInvoiceCsv';
 import { buildInvoiceSheet, csvHeaders, emptyValues, loadSavedInvoiceSheet, recalcInvoices, saveInvoiceSheet, taxCategories, type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice } from './utils/invoiceSheet';
-import { beginSpotReissue, monthStart, selectedSpotRows, visibleSpotInvoices } from './utils/spotInvoices';
+import { applyGarageOtherBillingCode, beginSpotReissue, monthStart, selectedSpotRows, visibleSpotInvoices } from './utils/spotInvoices';
 import { markDepositInvoicesIssued } from './utils/depositInvoice';
 import { markGuaranteeInvoicesIssued } from './utils/guaranteeInvoice';
 import { assertRevenuePostingReleased } from './utils/revenuePostingLock';
@@ -76,15 +76,21 @@ export function SpotInvoicePanel({ propertyId, propertyName, period, modeButtons
       if (!supabase || !propertyId) { setLoading(false); return; }
       setLoading(true); setDirty(false); setError('');
       try {
-        const [saved, lineItems, chargeTypes, codeResult] = await Promise.all([
+        const [saved, lineItems, chargeTypes, codeResult, otherResult] = await Promise.all([
           supabase.from('tenant_invoice_sheet').select('billing_month,sheet').eq('asset_id', propertyId).order('billing_month'),
           supabase.from('asset_billing_line_item').select('line_item_name,display_name,billing_charge_type_id').eq('asset_id', propertyId).eq('is_active', true).order('sort_order'),
           supabase.from('billing_charge_type').select('billing_charge_type_id,charge_type_name'),
-          supabase.from('billing_code').select('issue_code,invoice_subject').eq('property_id', propertyId),
+          supabase.from('billing_code').select('billing_code_id,tenant_id,issue_code,invoice_display_name,recipient_name,invoice_subject').eq('property_id', propertyId).eq('is_active', true),
+          supabase.from('billing_code_allocation_group').select('tenant_id,other_billing_code_id').eq('asset_id', propertyId).eq('allocation_mode', 'line_item'),
         ]);
-        if (saved.error || lineItems.error || chargeTypes.error || codeResult.error) throw new Error(saved.error?.message ?? lineItems.error?.message ?? chargeTypes.error?.message ?? codeResult.error?.message);
+        if (saved.error || lineItems.error || chargeTypes.error || codeResult.error || otherResult.error) throw new Error(saved.error?.message ?? lineItems.error?.message ?? chargeTypes.error?.message ?? codeResult.error?.message ?? otherResult.error?.message);
         if (cancelled) return;
         const subjects = new Map((codeResult.data ?? []).map((code) => [code.issue_code, code.invoice_subject]));
+        const codeById = new Map((codeResult.data ?? []).map((code) => [code.billing_code_id, code]));
+        const otherCodeByTenant = new Map((otherResult.data ?? []).flatMap((group) => {
+          const code = codeById.get(group.other_billing_code_id ?? '');
+          return group.tenant_id && code?.tenant_id === group.tenant_id ? [[group.tenant_id, code] as const] : [];
+        }));
         const changedSubjectIds = new Set<string>();
         const sourceMonths: Record<string, string> = {};
         let lastFinalizedMonth = '';
@@ -92,7 +98,9 @@ export function SpotInvoicePanel({ propertyId, propertyName, period, modeButtons
           const currentSheet = record.sheet as InvoiceSheet;
           if (Object.values(currentSheet.invoiceStatuses ?? {}).some((status) => status.state === 'issued'))
             lastFinalizedMonth = record.billing_month > lastFinalizedMonth ? record.billing_month : lastFinalizedMonth;
-          return (currentSheet.spotInvoices ?? []).map((spot) => {
+          return (currentSheet.spotInvoices ?? []).map((savedSpot) => {
+            const spot = applyGarageOtherBillingCode(savedSpot, otherCodeByTenant.get(savedSpot.rows[0]?.tenantId ?? ''));
+            if (spot !== savedSpot) changedSubjectIds.add(spot.id);
             sourceMonths[spot.id] = record.billing_month;
             if (spot.state === 'issued' && spot.postingMonth > lastFinalizedMonth) lastFinalizedMonth = spot.postingMonth;
             if (spot.state === 'issued') return spot;

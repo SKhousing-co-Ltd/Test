@@ -18,6 +18,19 @@ export function visibleSpotInvoices(spots: SpotInvoice[], sourceMonthBySpotId: R
   });
 }
 
+export type GarageOtherBillingCode = { issue_code: string; invoice_display_name: string | null; recipient_name: string; invoice_subject: string | null };
+
+export function applyGarageOtherBillingCode(spot: SpotInvoice, code: GarageOtherBillingCode | undefined): SpotInvoice {
+  if (!code || spot.state === 'issued' || !spot.rows[0]?.garageCertificateRecordId) return spot;
+  const first = spot.rows[0];
+  const displayName = code.invoice_display_name || code.recipient_name || first.values[2];
+  const subject = code.invoice_subject || (first.values[1] === code.issue_code ? first.values[3] : '');
+  if (first.values[1] === code.issue_code && first.values[2] === displayName && first.values[3] === subject) return spot;
+  return { ...spot, rows: spot.rows.map((row, index) => index === 0 ? {
+    ...row, values: row.values.map((value, column) => column === 1 ? code.issue_code : column === 2 ? displayName : column === 3 ? subject : value),
+  } : row) };
+}
+
 export function changeSpotPostingMonth(spot: SpotInvoice, postingMonth: string): SpotInvoice {
   return { ...spot, postingMonth };
 }
