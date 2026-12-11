@@ -17,6 +17,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
   const [payments, setPayments] = useState<StoredPayment[]>([]);
   const [previousInvoices, setPreviousInvoices] = useState<PaymentObligation[]>([]);
   const [previousGuarantees, setPreviousGuarantees] = useState<Array<{ feeId: string; invoiceKey: string; code: string }>>([]);
+  const [currentSpotGuarantees, setCurrentSpotGuarantees] = useState<Array<{ feeId: string; invoiceKey: string; code: string }>>([]);
   const [approvals, setApprovals] = useState<CarryApproval[]>([]);
   const [importedFile, setImportedFile] = useState('');
   const [carryDraft, setCarryDraft] = useState<Record<string, string>>({});
@@ -54,6 +55,9 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
       crossSheets.push(...(page.data ?? []) as Array<{ asset_id: string; billing_month: string; sheet: InvoiceSheet }>);
       if ((page.data ?? []).length < 1000) break;
     }
+    setCurrentSpotGuarantees(crossSheets.filter((record) => record.asset_id === propertyId)
+      .flatMap((record) => (record.sheet.spotInvoices ?? []).filter((spot) => spot.state === 'issued' && spot.postingMonth === month)
+        .flatMap((spot) => spot.rows.filter((row) => row.guaranteeFeeId).map((row) => ({ feeId: row.guaranteeFeeId!, invoiceKey: spot.id, code: spot.rows[0]?.values[1] ?? '' })))));
     const issuedCrossContracts = new Set<string>();
     for (const record of crossSheets) for (const row of record.sheet.rows) {
       if (row.sourceAssetId && row.sourceAssetId !== record.asset_id && row.sourceContractId && (record.sheet as InvoiceSheet).invoiceStatuses?.[row.invoiceKey]?.state === 'issued') {
@@ -129,9 +133,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
     const balances = new Map(calculation.balances.map((balance) => [balance.invoiceKey,balance]));
     const currentGuarantees = (invoiceSheet?.rows ?? []).filter((row) => row.guaranteeFeeId && invoiceSheet?.invoiceStatuses?.[row.invoiceKey]?.state === 'issued')
       .map((row) => ({ feeId:row.guaranteeFeeId!,invoiceKey:row.invoiceKey,code:(invoiceSheet?.rows ?? []).find((candidate) => candidate.invoiceKey===row.invoiceKey)?.values[1] ?? '' }));
-    const currentSpots = (invoiceSheet?.spotInvoices ?? []).filter((spot) => spot.state === 'issued' && spot.postingMonth === month)
-      .flatMap((spot) => spot.rows.filter((row) => row.guaranteeFeeId).map((row) => ({ feeId:row.guaranteeFeeId!,invoiceKey:spot.id,code:spot.rows[0]?.values[1] ?? '' })));
-    for (const fee of [...previousGuarantees,...currentGuarantees,...currentSpots]) {
+    for (const fee of [...previousGuarantees,...currentGuarantees,...currentSpotGuarantees]) {
       const balance = balances.get(fee.invoiceKey);
       if (!balance || balance.unpaid > 0 || balance.received <= 0 || syncedGuarantees.current.has(fee.feeId)) continue;
       const paymentDates = payments.filter((payment) => payment.tenantCode === fee.code).map((payment) => payment.paymentDate).sort();
@@ -144,7 +146,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
         if (saveError) setError(`保証委託料の入金済み更新に失敗しました: ${saveError.message}`);
       });
     }
-  }, [calculation,canEdit,importedFile,invoiceSheet,month,payments,previousGuarantees]);
+  }, [calculation,canEdit,importedFile,invoiceSheet,month,payments,previousGuarantees,currentSpotGuarantees]);
   useEffect(() => {
     if ('error' in calculation) { onChange({}); return; }
     const balances = new Map(calculation.balances.map((balance) => [balance.invoiceKey, balance]));

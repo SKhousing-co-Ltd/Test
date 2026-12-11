@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { beginSpotReissue, changeSpotPostingMonth, issueSpot, spotInvoicesForMonth } from './spotInvoices.ts';
+import { beginSpotReissue, changeSpotPostingMonth, issueSpot, selectedSpotRows, spotInvoicesForMonth, visibleSpotInvoices } from './spotInvoices.ts';
 import type { InvoiceRow, InvoiceSheet, SpotInvoice } from './invoiceSheet.ts';
 
 const row = (id: string): InvoiceRow => {
@@ -21,6 +21,7 @@ test('発行月と異なる計上月にも、スポット請求書を一度だ�
   assert.deepEqual(spotInvoicesForMonth([sheet([moved]), sheet([november])], '2026-11-01').map((item) => item.id), ['future', 'november']);
   assert.deepEqual(spotInvoicesForMonth([sheet([moved])], '2027-02-01'), []);
   assert.equal(moved.rows[0].values[15], future.rows[0].values[15]);
+  assert.deepEqual(spotInvoicesForMonth([sheet([spot('pending', '')])], '2026-11-01'), []);
 });
 
 test('再発行は件名に接頭辞を付け、請求済みから編集へ戻す', () => {
@@ -29,4 +30,29 @@ test('再発行は件名に接頭辞を付け、請求済みから編集へ戻�
   assert.equal(reissuing.state, 'reissuing');
   assert.equal(reissuing.rows[0].values[3], '【再発行】件名');
   assert.equal(beginSpotReissue(reissuing).rows[0].values[3], '【再発行】件名');
+});
+
+test('車庫証明は最終確定月より後に表示し、確定した月の翌月には再表示しない', () => {
+  const pending = spot('garage', '');
+  pending.rows[0].garageCertificateRecordId = 'record';
+  const sources = { garage: '2026-11-01' };
+  assert.deepEqual(visibleSpotInvoices([pending], sources, '2026-12-01', '2026-11-01').map((item) => item.id), ['garage']);
+  assert.deepEqual(visibleSpotInvoices([pending], sources, '2026-11-01', '2026-11-01'), []);
+  const issued = issueSpot({ ...pending, postingMonth: '2027-01-01' }, '2027-01-15T00:00:00Z');
+  assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-01-01', '2027-01-01').map((item) => item.id), ['garage']);
+  assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-02-01', '2027-01-01'), []);
+});
+
+test('選択した明細だけを分け、残る先頭行にも請求書情報を引き継ぐ', () => {
+  const first = row('first'); const second = row('second');
+  second.invoiceKey = 'first'; second.values[0] = ''; second.values[1] = ''; second.values[2] = '';
+  second.values[11] = '車庫証明発行手数料';
+  const result = selectedSpotRows({ ...spot('first', ''), rows: [first, second] }, new Set(['second']));
+  assert.equal(result.selected?.rows[0].values[1], '1401');
+  assert.equal(result.selected?.rows[0].values[11], '車庫証明発行手数料');
+  assert.equal(result.remaining?.rows[0].values[1], '1401');
+  assert.deepEqual(result.remaining?.rows.map((item) => item.id), ['first']);
+  const inverse = selectedSpotRows({ ...spot('first', ''), rows: [first, second] }, new Set(['first']));
+  assert.equal(inverse.remaining?.rows[0].values[1], '1401');
+  assert.equal(inverse.remaining?.rows[0].values[2], 'テナント');
 });

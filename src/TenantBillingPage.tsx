@@ -42,7 +42,7 @@ export function TenantBillingPage({ canEdit }: { canEdit: boolean; canManageSett
       : activeMenu === 1 || activeMenu === 2
         ? <BillingStatementPage kind={activeMenu === 1 ? 'payment' : 'invoice'} propertyId={propertyId} propertyName={properties.find((item) => item.asset_id === propertyId)?.short_name || properties.find((item) => item.asset_id === propertyId)?.asset_name || ''} period={period} canEdit={canEdit} />
       : activeMenu === 3
-        ? <InvoiceCreationPage propertyId={propertyId} propertyName={properties.find((item) => item.asset_id === propertyId)?.short_name || properties.find((item) => item.asset_id === propertyId)?.asset_name || ''} period={period} />
+        ? <InvoiceCreationPage propertyId={propertyId} propertyName={properties.find((item) => item.asset_id === propertyId)?.asset_name || ''} period={period} />
       : activeMenu === 4
         ? <PropertyBillingSettings propertyId={propertyId} properties={properties} period={period} canEdit={canEdit} />
       : activeMenu === 5

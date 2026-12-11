@@ -57,12 +57,16 @@ type Allocation = {
         contract_status: string;
         contract_start_date: string | null;
         contract_end_date: string | null;
+        actual_end_date: string | null;
+        lease_term_type: string | null;
         tenant: Tenant | Tenant[] | null;
       }
     | {
         contract_status: string;
         contract_start_date: string | null;
         contract_end_date: string | null;
+        actual_end_date: string | null;
+        lease_term_type: string | null;
         tenant: Tenant | Tenant[] | null;
       }[]
     | null;
@@ -113,11 +117,15 @@ const amount = (value: number | null | undefined) => Number(value ?? 0);
 const isCurrent = (allocation: Allocation, referenceDate: string) => {
   const contract = firstOf(allocation.contract);
   return Boolean(
-    contract?.contract_status === "active" &&
+    contract && ["scheduled", "active", "terminated", "expired"].includes(contract.contract_status) &&
     (!contract.contract_start_date ||
       contract.contract_start_date <= referenceDate) &&
-    (!contract.contract_end_date ||
-      contract.contract_end_date >= referenceDate) &&
+    (!contract.actual_end_date || contract.actual_end_date >= referenceDate) &&
+    (!["terminated", "expired"].includes(contract.contract_status) ||
+      Boolean(contract.actual_end_date || allocation.lease_end_date || contract.contract_end_date)) &&
+    (contract.lease_term_type === "ordinary" ||
+      (contract.lease_term_type === "fixed_term" ? Boolean(contract.contract_end_date && contract.contract_end_date >= referenceDate) :
+        !contract.contract_end_date || contract.contract_end_date >= referenceDate)) &&
     (!allocation.lease_start_date ||
       allocation.lease_start_date <= referenceDate) &&
     (!allocation.lease_end_date || allocation.lease_end_date >= referenceDate),
@@ -203,7 +211,7 @@ export function BillingCodePage({
         supabase
           .from("unit_master")
           .select(
-            `unit_id, unit_code, unit_name, floor_label, unit_type, allocations:lease_contract_unit(lease_contract_unit_id, lease_start_date, lease_end_date, monthly_rent_amount, monthly_common_charge_amount, terms:lease_contract_unit_term(effective_from, effective_to, monthly_rent_amount, monthly_common_charge_amount), contract:lease_contract(contract_status, contract_start_date, contract_end_date, tenant:tenant_master(tenant_id, tenant_name, external_tenant_code)))`,
+            `unit_id, unit_code, unit_name, floor_label, unit_type, allocations:lease_contract_unit(lease_contract_unit_id, lease_start_date, lease_end_date, monthly_rent_amount, monthly_common_charge_amount, terms:lease_contract_unit_term(effective_from, effective_to, monthly_rent_amount, monthly_common_charge_amount), contract:lease_contract(contract_status, contract_start_date, contract_end_date, actual_end_date, lease_term_type, tenant:tenant_master(tenant_id, tenant_name, external_tenant_code)))`,
           )
           .eq("property_id", propertyId)
           .eq("is_active", true),
