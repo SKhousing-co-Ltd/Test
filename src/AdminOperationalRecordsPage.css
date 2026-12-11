@@ -14,4 +14,20 @@
 .operational-garage-notes{grid-column:1/-1;margin-top:16px}
 .operational-garage-total{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:20px;padding:15px;border-radius:8px;background:#e7f1f9}
 .operational-garage-total strong{font-size:17px}
+.operational-page .operational-table-wrap table{min-width:1500px}
+.operational-page .operational-table-wrap th,.operational-page .operational-table-wrap td{padding:12px 14px}
+.operational-page .operational-money{text-align:right}
+.operational-record-lines,.operational-contact-lines{display:flex;flex-direction:column;gap:3px}
+.operational-record-lines>span,.operational-contact-lines>span{min-height:1.25em}
+.operational-page .operational-table-wrap tr.operational-garage-billed td{background:#e9edf1;color:#788693}
+.operational-building-field{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:700}
+.operational-building-field>input{width:100%;box-sizing:border-box;min-height:38px;padding:7px;border:1px solid #b9c9d3;border-radius:5px}
+.operational-building-options{position:absolute;z-index:20;top:100%;left:0;right:0;max-height:260px;overflow:auto;background:#fff;border:1px solid #b9c9d3;border-radius:5px;box-shadow:0 8px 18px #0002}
+.operational-building-options button{display:block;width:100%;padding:9px 11px;border:0;background:#fff;color:#253747;text-align:left;cursor:pointer;font:inherit}
+.operational-building-options button:hover,.operational-building-options button[aria-selected=true]{background:#e7f1f9}
+.operational-building-options p{padding:9px 11px;margin:0;font-weight:400}
+.operational-date-entry{display:grid;grid-template-columns:minmax(0,1fr) 46px;gap:6px}
+.operational-date-entry input[type=text]{min-width:0}
+.operational-date-entry input[type=date]{width:46px;min-width:0;padding:5px;color:transparent}
+.operational-date-entry input[type=date]::-webkit-calendar-picker-indicator{margin:0;cursor:pointer}
 @media(max-width:650px){.operational-garage-row{grid-template-columns:1fr}.operational-garage-remove{justify-self:start}}

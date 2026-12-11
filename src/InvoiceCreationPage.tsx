@@ -14,6 +14,7 @@ import { beginInvoiceReissue, exportableInvoiceKeys, reissuePrefix, rowsForInvoi
 import Encoding from 'encoding-japanese';
 import './InvoiceCreationPage.css';
 import { SpotInvoicePanel } from './SpotInvoicePanel';
+import { InvoiceCreationHeader } from './InvoiceCreationHeader';
 import { clearDepositInvoicesIssued, markDepositInvoicesIssued } from './utils/depositInvoice';
 import { clearGuaranteeInvoicesIssued, markGuaranteeInvoicesIssued } from './utils/guaranteeInvoice';
 import { assertRevenuePostingReleased } from './utils/revenuePostingLock';
@@ -24,7 +25,7 @@ const screenHeaders = csvHeaders.map((header, index) => index === 5 ? '請求金
 // 幅の狭い列は見出しを2行に分けて表示します。
 const headerLines: Record<number, [string, string]> = { 0: ['請求書', '番号'], 1: ['発行先', 'コード'], 5: ['請求金額', '（税抜）'], 7: ['請求金額', '（税込）'] };
 // 列ごとの文字ぞろえです。金額は右、コードや区分は中央にします。
-const rightAlignedColumns = new Set([5, 6, 7, 14, 15]);
+const rightAlignedColumns = new Set([5, 6, 7, 12, 14, 15]);
 const centerAlignedColumns = new Set([0, 1, 4, 18, 19]);
 const cellClass = (column: number) => rightAlignedColumns.has(column) ? 'invoice-cell-right' : centerAlignedColumns.has(column) ? 'invoice-cell-center' : '';
 const headerLabel = (column: number) => { const lines = headerLines[column]; return lines ? <span className="invoice-header-label">{lines[0]}<i>{lines[1]}</i></span> : screenHeaders[column]; };
@@ -195,7 +196,14 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
     if (!previous) return sheet;
     const existing = new Set(sheet.rows.map((row) => row.id));
     const rows = [...sheet.rows];
-    for (const row of previous.rows.filter((item) => item.id.includes(':manual:'))) {
+    const transferredByInvoice = new Map<string, InvoiceRow[]>();
+    for (const row of previous.rows.filter((item) => item.sourceSpotId)) transferredByInvoice.set(row.invoiceKey, [...(transferredByInvoice.get(row.invoiceKey) ?? []), row]);
+    for (const [invoiceKey, transferred] of transferredByInvoice) {
+      if (rows.some((row) => row.invoiceKey === invoiceKey)) continue;
+      rows.push(...transferred.filter((row) => !existing.has(row.id)));
+      transferred.forEach((row) => existing.add(row.id));
+    }
+    for (const row of previous.rows.filter((item) => item.id.includes(':manual:') || item.sourceSpotId)) {
       if (existing.has(row.id) || !rows.some((item) => item.invoiceKey === row.invoiceKey)) continue;
       const previousIndex = previous.rows.findIndex((item) => item.id === row.id);
       const following = previous.rows.slice(previousIndex + 1).find((item) => item.invoiceKey === row.invoiceKey && rows.some((current) => current.id === item.id));
@@ -640,10 +648,9 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
     return <input aria-label={`${screenHeaders[column]} ${row.id}`} value={(invoiceLevel ? summary : row).values[column]} readOnly={calculatedColumns.has(column)} disabled={issued} onChange={(event) => invoiceLevel ? updateInvoiceCell(row.invoiceKey, column, event.target.value) : updateCell(row.id, column, event.target.value)} />;
   };
 
-  return <section className="invoice-creation-page"><header className="invoice-creation-heading"><div className="invoice-heading-title"><h3>請求書作成</h3>{modeButtons}</div><div className="invoice-date-panel">
-      <section><h4>入金期限</h4>{duePatterns.length ? <ul>{duePatterns.map((pattern) => <li key={pattern.billing_due_date_pattern_id}><span title={duePatternLabel(pattern)}>{duePatternMark(pattern)}</span><input value={dueDateByPattern[pattern.billing_due_date_pattern_id] ?? ''} disabled={approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued' && duePatternByInvoice[row.invoiceKey] === pattern.billing_due_date_pattern_id)} placeholder="YYYY/M/D" aria-label={`入金期限 ${duePatternLabel(pattern)}`} onChange={(event) => changeDueDate(pattern.billing_due_date_pattern_id, event.target.value)} /></li>)}</ul> : <p>契約情報の請求条件で設定してください</p>}</section>
-    </div>
-    <div className="invoice-creation-actions"><button type="button" className="secondary-button" disabled={loading || approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={openInvoiceNoteModal}>請求書備考</button><button type="button" className="secondary-button" disabled={loading || approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={() => { setNewRowInvoiceKey(rows.find((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')?.invoiceKey ?? ''); setAddingRow(true); }}>行を追加</button><button type="button" className="primary-button" disabled={loading || saving || dirty || approvalPending || (!Object.values(invoiceStatuses).some((status) => status.state === 'issued') && (!invoiceSettingsReady || !exportableInvoiceKeys(currentSheet()).length))} onClick={() => { if (approvalRequest?.status === 'applied' && !exportableInvoiceKeys(currentSheet()).length) { void downloadApprovedCsv(); return; } if (Object.values(invoiceStatuses).some((status) => status.state === 'issued') && !exportableInvoiceKeys(currentSheet()).length) { void cancelConfirmation(); return; } setPlannedIssueDate(invoiceIssueDate || adjustedInvoiceIssueDate(calendarYear, period.month, invoiceIssueDay, invoiceIssueMonthOffset)); setConfirmOpen(true); setError(''); setApprovalError(''); }}>{approvalPending ? '承認中' : approvalRequest?.status === 'applied' && !exportableInvoiceKeys(currentSheet()).length ? '承認済みCSV出力' : Object.values(invoiceStatuses).some((status) => status.state === 'issued') && !exportableInvoiceKeys(currentSheet()).length ? '確定取消' : '承認申請'}</button></div></header>
+  return <section className="invoice-creation-page"><InvoiceCreationHeader modeButtons={modeButtons}
+    dueDates={duePatterns.length ? <ul>{duePatterns.map((pattern) => <li key={pattern.billing_due_date_pattern_id}><span title={duePatternLabel(pattern)}>{duePatternMark(pattern)}</span><input value={dueDateByPattern[pattern.billing_due_date_pattern_id] ?? ''} disabled={approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued' && duePatternByInvoice[row.invoiceKey] === pattern.billing_due_date_pattern_id)} placeholder="YYYY/M/D" aria-label={`入金期限 ${duePatternLabel(pattern)}`} onChange={(event) => changeDueDate(pattern.billing_due_date_pattern_id, event.target.value)} /></li>)}</ul> : <p>契約情報の請求条件で設定してください</p>}
+    actions={<><button type="button" className="secondary-button" disabled={loading || approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={openInvoiceNoteModal}>請求書備考</button><button type="button" className="secondary-button" disabled={loading || approvalPending || !rows.some((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')} onClick={() => { setNewRowInvoiceKey(rows.find((row) => invoiceStatuses[row.invoiceKey]?.state !== 'issued')?.invoiceKey ?? ''); setAddingRow(true); }}>行を追加</button><button type="button" className="primary-button" disabled={loading || saving || dirty || approvalPending || (!Object.values(invoiceStatuses).some((status) => status.state === 'issued') && (!invoiceSettingsReady || !exportableInvoiceKeys(currentSheet()).length))} onClick={() => { if (approvalRequest?.status === 'applied' && !exportableInvoiceKeys(currentSheet()).length) { void downloadApprovedCsv(); return; } if (Object.values(invoiceStatuses).some((status) => status.state === 'issued') && !exportableInvoiceKeys(currentSheet()).length) { void cancelConfirmation(); return; } setPlannedIssueDate(invoiceIssueDate || adjustedInvoiceIssueDate(calendarYear, period.month, invoiceIssueDay, invoiceIssueMonthOffset)); setConfirmOpen(true); setError(''); setApprovalError(''); }}>{approvalPending ? '承認中' : approvalRequest?.status === 'applied' && !exportableInvoiceKeys(currentSheet()).length ? '承認済みCSV出力' : Object.values(invoiceStatuses).some((status) => status.state === 'issued') && !exportableInvoiceKeys(currentSheet()).length ? '確定取消' : '承認申請'}</button></>} />
     {invoiceSettingsError && <p className="invoice-creation-notice invoice-creation-error" role="alert">{invoiceSettingsError}</p>}
     {error && <p className="invoice-creation-notice invoice-creation-error">{error}</p>}
     {notice && <p className="invoice-creation-notice">{notice}</p>}

@@ -4783,11 +4783,16 @@ td small {
   overflow-x: auto;
 }
 .billing-code-table {
-  width: 100%;
-  min-width: 1900px;
+  width: 970px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
 }
+.billing-code-table th:nth-child(1) { width: 110px; }
+.billing-code-table th:nth-child(2) { width: 110px; }
+.billing-code-table th:nth-child(3) { width: 280px; }
+.billing-code-table th:nth-child(4) { width: 320px; }
+.billing-code-table th:nth-child(5) { width: 150px; }
 .billing-code-table th,
 .billing-code-table td {
   padding: 10px 11px;
@@ -4795,6 +4800,8 @@ td small {
   color: #3d506a;
   text-align: left;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .billing-code-table th {
   position: sticky;
@@ -4858,12 +4865,10 @@ td small {
   text-align: center !important;
 }
 .billing-code-actions {
-  display: grid;
-  gap: 5px;
-  white-space: normal;
+  white-space: nowrap;
 }
 .billing-code-actions .text-button {
-  justify-self: start;
+  max-width: 100%;
 }
 .text-button.danger {
   color: #b35359;
