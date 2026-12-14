@@ -7,6 +7,7 @@
 .invoice-csv-table col.invoice-drag-column { width: 36px; }
 .invoice-csv-table td.invoice-drag-cell { width: 36px !important; padding: 0; border-top-color: #cfdbe8; background: #f8fbfe; text-align: center; vertical-align: middle; }
 .invoice-csv-table .spot-row-checkbox { width: 16px; height: 16px; margin: 0; padding: 0; cursor: pointer; accent-color: #2870b7; }
+.spot-monthly-layout .invoice-csv-table tbody tr:first-child td { padding-top: 15px; }
 .invoice-drag-handle { display: inline-block; padding: 8px 5px; color: #91a2b5; font-weight: 800; letter-spacing: -2px; cursor: grab; user-select: none; }
 .invoice-drag-handle:active { cursor: grabbing; }
 .invoice-line-cell { display: flex; align-items: center; gap: 3px; min-width: 0; }

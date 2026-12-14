@@ -22,7 +22,8 @@ type ContractUnit = {
   contract: { tenant_id: string; contract_status: string } | { tenant_id: string; contract_status: string }[] | null;
 };
 type Unit = { unit_code: string; unit_name: string | null; allocations: ContractUnit[] | null };
-type SavedGroup = { billing_code_allocation_group_id: string; tenant_id: string | null; allocation_mode: 'contract' | 'line_item'; tenant: { tenant_name: string } | { tenant_name: string }[] | null; members: { code: { issue_code: string } | null }[] | null };
+type SavedGroup = { billing_code_allocation_group_id: string; tenant_id: string | null; allocation_mode: 'contract' | 'line_item'; other_billing_code_id: string | null; tenant: { tenant_name: string } | { tenant_name: string }[] | null; members: { code: { issue_code: string } | null }[] | null };
+const OTHER_TARGET = '__other__';
 const firstOf = <T,>(value: T | T[] | null) => Array.isArray(value) ? value[0] ?? null : value;
 
 export function BillingCodeAllocationSettings({
@@ -68,7 +69,7 @@ export function BillingCodeAllocationSettings({
           )
           .eq("property_id", propertyId)
           .eq("is_active", true),
-        supabase.from('billing_code_allocation_group').select('billing_code_allocation_group_id, tenant_id, allocation_mode, tenant:tenant_master(tenant_name), members:billing_code_allocation_group_member(code:billing_code(issue_code))').eq('asset_id', propertyId),
+        supabase.from('billing_code_allocation_group').select('billing_code_allocation_group_id, tenant_id, allocation_mode, other_billing_code_id, tenant:tenant_master(tenant_name), members:billing_code_allocation_group_member(code:billing_code(issue_code))').eq('asset_id', propertyId),
       ]);
       if (codeResult.error || unitResult.error)
         setNotice(
@@ -86,7 +87,7 @@ export function BillingCodeAllocationSettings({
   );
   const codeGroups = new Map<string, Code[]>();
   for (const code of codes) if (code.tenant_id) codeGroups.set(code.tenant_id, [...(codeGroups.get(code.tenant_id) ?? []), code]);
-  useEffect(() => { const group = codeGroups.get(tenantId) ?? []; setSelected(group.map((code) => code.billing_code_id)); setAssignments({}); }, [tenantId, codes]);
+  useEffect(() => { const group = codeGroups.get(tenantId) ?? []; setSelected(group.map((code) => code.billing_code_id)); }, [tenantId, codes]);
   const sameTenant =
     new Set(tenantCodes.map((code) => code.tenant_id).filter(Boolean)).size <=
     1;
@@ -94,10 +95,10 @@ export function BillingCodeAllocationSettings({
   const targets =
     mode === "contract"
       ? units.flatMap((unit) => (unit.allocations ?? []).filter((allocation) => { const contract = firstOf(allocation.contract); return contract?.tenant_id === selectedTenantId && contract.contract_status === "active"; }).map((allocation) => ({ id: allocation.lease_contract_unit_id, label: `${unit.unit_name || unit.unit_code}（契約）` })))
-      : lineItems.map((item) => ({
+      : [...lineItems.map((item) => ({
           id: item.asset_billing_line_item_id,
           label: item.line_item_name,
-        }));
+        })), { id: OTHER_TARGET, label: 'その他' }];
   const save = async () => {
     if (!supabase || selected.length < 2 || !sameTenant) return;
     setNotice("");
@@ -109,6 +110,7 @@ export function BillingCodeAllocationSettings({
         asset_id: propertyId,
         tenant_id: tenantId,
         allocation_mode: mode,
+        other_billing_code_id: mode === 'line_item' ? assignments[OTHER_TARGET] || null : null,
       })
       .select("billing_code_allocation_group_id")
       .single();
@@ -133,7 +135,7 @@ export function BillingCodeAllocationSettings({
     }
     if (mode === "line_item") {
       const rows = targets
-        .filter((target) => assignments[target.id])
+        .filter((target) => target.id !== OTHER_TARGET && assignments[target.id])
         .map((target) => ({
           billing_code_allocation_group_id:
             group.billing_code_allocation_group_id,
@@ -175,7 +177,7 @@ export function BillingCodeAllocationSettings({
       }
     }
     setNotice(editingGroupId ? "複数テナントコードの設定を更新しました。" : "複数テナントコードの設定を保存しました。");
-    setSavedGroups((current) => [...current.filter((item) => item.billing_code_allocation_group_id !== editingGroupId), { billing_code_allocation_group_id: group.billing_code_allocation_group_id, tenant_id: tenantId, allocation_mode: mode, tenant: tenantCodes[0]?.tenant ?? null, members: tenantCodes.map((code) => ({ code: { issue_code: code.issue_code } })) }]); setEditingGroupId(''); setEditorOpen(false);
+    setSavedGroups((current) => [...current.filter((item) => item.billing_code_allocation_group_id !== editingGroupId), { billing_code_allocation_group_id: group.billing_code_allocation_group_id, tenant_id: tenantId, allocation_mode: mode, other_billing_code_id: mode === 'line_item' ? assignments[OTHER_TARGET] || null : null, tenant: tenantCodes[0]?.tenant ?? null, members: tenantCodes.map((code) => ({ code: { issue_code: code.issue_code } })) }]); setEditingGroupId(''); setEditorOpen(false);
   };
   const deleteGroup = async (id: string) => { if (!supabase) return; const { error } = await supabase.from('billing_code_allocation_group').delete().eq('billing_code_allocation_group_id', id); if (error) { setNotice(`設定を削除できませんでした: ${error.message}`); return; } setSavedGroups((current) => current.filter((group) => group.billing_code_allocation_group_id !== id)); if (editingGroupId === id) setEditingGroupId(''); };
   const multiCodeTenants = useMemo(() => [...codeGroups.entries()].filter(([, group]) => group.length > 1), [codes]);
@@ -189,11 +191,11 @@ export function BillingCodeAllocationSettings({
       : await supabase.from("billing_code_line_item_allocation").select("asset_billing_line_item_id, billing_code_id").eq("billing_code_allocation_group_id", groupId);
     if (result.error) { setNotice(`保存済みの割り当てを読み込めませんでした: ${result.error.message}`); return; }
     const rows = (result.data ?? []) as Array<Record<string, string | null>>;
-    setAssignments(Object.fromEntries(rows.map((row) => [row[allocationMode === "contract" ? "lease_contract_unit_id" : "asset_billing_line_item_id"] ?? "", row.billing_code_id ?? ""]).filter(([target]) => target)));
+    setAssignments((current) => ({ ...current, ...Object.fromEntries(rows.map((row) => [row[allocationMode === "contract" ? "lease_contract_unit_id" : "asset_billing_line_item_id"] ?? "", row.billing_code_id ?? ""]).filter(([target]) => target)) }));
   };
   const openEditor = (id: string) => {
     const saved = savedGroupFor(id);
-    setTenantId(id); setMode(saved?.allocation_mode ?? "contract"); setEditingGroupId(saved?.billing_code_allocation_group_id ?? ""); setAssignments({}); setNotice(""); setEditorOpen(true);
+    setTenantId(id); setMode(saved?.allocation_mode ?? "contract"); setEditingGroupId(saved?.billing_code_allocation_group_id ?? ""); setAssignments(saved?.other_billing_code_id ? { [OTHER_TARGET]: saved.other_billing_code_id } : {}); setNotice(""); setEditorOpen(true);
     if (saved) void loadAssignments(saved.billing_code_allocation_group_id, saved.allocation_mode);
   };
   const closeEditor = () => { setEditorOpen(false); setEditingGroupId(""); setTenantId(""); };
@@ -232,7 +234,7 @@ export function BillingCodeAllocationSettings({
           <h5>2. 割り当て</h5>
           {selected.length < 2 ? <p>このテナントには複数のテナントコードがありません。</p> : !sameTenant ? <p>同一テナントに紐づくコードだけを選択してください。</p> : <div className="allocation-targets">
             {targets.map((target) => <label key={target.id}>{target.label}<select value={assignments[target.id] ?? ""} onChange={(event) => setAssignments({ ...assignments, [target.id]: event.target.value })}><option value="">選択してください</option>{tenantCodes.map((code) => <option key={code.billing_code_id} value={code.billing_code_id}>{code.issue_code}</option>)}</select></label>)}
-            {!targets.length && <p>{mode === "contract" ? "選択したテナントに有効な契約がありません。" : "請求対象の明細項目が未登録です。"}</p>}
+            {!targets.length && <p>選択したテナントに有効な契約がありません。</p>}
           </div>}
           <div className="billing-settings-dialog-actions">
             <button type="button" className="text-button" onClick={closeEditor}>取消</button>

@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
 import {
-  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, taxCategories,
+  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, sortInvoiceCardsByTenants, taxCategories,
   type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice,
 } from './utils/invoiceSheet';
-import { loadSavedTenantOrder, moveBefore, saveTenantOrder } from './utils/tenantOrder';
+import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
 import { buildBtobInvoiceCsv } from './utils/btobInvoiceCsv';
 import { mergeRecurringInvoiceRows, removeManualInvoiceRow } from './utils/recurringInvoiceRows';
 import { inheritInvoiceLineOrder, moveInvoiceLineBefore } from './utils/invoiceLineOrder';
@@ -80,6 +80,7 @@ export function InvoiceCreationPage(props: { propertyId: string; propertyName: s
 
 function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: { propertyId: string; propertyName: string; period: BillingPeriod; modeButtons: ReactNode }) {
   const [rows, setRowsState] = useState<InvoiceRow[]>([]);
+  const [billingCodeIds, setBillingCodeIds] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -222,7 +223,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
       try {
         // 最新データから作れなくても（レントロールの読み込み失敗など）、保存した内容は開けるようにします。
         const previousDate = new Date(calendarYear, period.month - 2, 1);
-        const [builtResult, savedResult, orderResult, previousResult, lineItemsResult, recurringResult, chargeTypesResult] = await Promise.allSettled([
+        const [builtResult, savedResult, orderResult, previousResult, lineItemsResult, recurringResult, chargeTypesResult, billingCodesResult, codeOrderResult] = await Promise.allSettled([
           buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month),
           loadSavedInvoiceSheet(supabase, propertyId, calendarYear, period.month),
           loadSavedTenantOrder(supabase, propertyId),
@@ -230,6 +231,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
           supabase.from('asset_billing_line_item').select('line_item_name, display_name, billing_charge_type_id').eq('asset_id', propertyId).eq('is_active', true).order('sort_order'),
           supabase.from('tenant_invoice_sheet').select('sheet,billing_month').eq('asset_id', propertyId).lt('billing_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`).order('billing_month', { ascending: false }),
           supabase.from('billing_charge_type').select('billing_charge_type_id, charge_type_name').eq('is_active', true),
+          supabase.from('billing_code').select('billing_code_id,issue_code').eq('property_id', propertyId).eq('is_active', true),
+          loadSavedBillingCodeOrder(supabase, propertyId),
         ]);
         if (cancelled) return;
         if (savedResult.status === 'rejected') throw savedResult.reason;
@@ -273,11 +276,15 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
           : recurringSheet;
         const inheritedPreviousNotes = sourceSheet.rows.some((row, index) => row.values[20] !== selectedSourceSheet.rows[index]?.values[20]);
         const tenantIds = orderResult.status === 'fulfilled' ? orderResult.value.sort((left, right) => left.sort_order - right.sort_order).map((item) => item.tenant_id) : [];
+        if (codeOrderResult.status === 'rejected') throw codeOrderResult.reason;
+        const codeIds = new Map(billingCodesResult.status === 'fulfilled' ? (billingCodesResult.value.data ?? []).map((code) => [code.billing_code_id, code.issue_code] as const) : []);
+        setBillingCodeIds(Object.fromEntries([...codeIds].map(([id, code]) => [code, id])));
+        const codeRank = new Map(codeOrderResult.value.map((item) => [codeIds.get(item.billing_code_id) ?? '', item.sort_order]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, orderedSheet.rows);
         const displayRows = currentNames.map((row, index) => orderedSheet.invoiceStatuses?.[row.invoiceKey] ? orderedSheet.rows[index] : row);
         if (cancelled) return;
-        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? displayRows : orderInvoiceCardsByTenants(displayRows, tenantIds)).map((row) => {
-          if (!row.id.includes(':manual:')) return row;
+        const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? sortInvoiceCardsByTenants(displayRows, tenantIds, codeRank) : orderInvoiceCardsByTenants(displayRows, tenantIds, codeRank)).map((row) => {
+          if (!row.id.includes(':manual:') || row.sourceSpotId) return row;
           const chargeType = chargeTypeByItem[row.values[11]] ?? row.chargeType;
           const legacyOption = manualPeriodOptions.find((option) => option.label && option.label === row.values[10]);
           if (!legacyOption) return chargeType === row.chargeType ? row : { ...row, chargeType };
@@ -573,7 +580,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
   const updatePeriodText = (rowId: string, value: string) => {
     setPeriodPatternByRow((current) => { const next = { ...current }; delete next[rowId]; return next; });
     setRows((current) => current.map((row) => row.id === rowId
-      ? row.id.includes(':manual:')
+      ? row.id.includes(':manual:') && !row.sourceSpotId
         ? { ...row, manualPeriodOffset: value === '' ? null : Number(value), values: row.values.map((cell, index) => index === 10 ? manualPeriodText(calendarYear, period.month, value === '' ? null : Number(value)) : cell) }
         : { ...row, values: row.values.map((cell, index) => index === 10 ? value : cell) }
       : row));
@@ -625,7 +632,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
     const mergedKeys = currentKeys.map((key) => visibleSet.has(key) ? nextVisibleKeys[visibleIndex++] : key);
     const nextRows = reorderInvoiceCards(rows, mergedKeys);
     setRows(() => nextRows); endInvoiceDrag(); setNotice('請求書とテナントの並び順を保存しています…'); setError('');
-    try { await saveTenantOrder(supabase, propertyId, nextRows.map((row) => row.tenantId)); setNotice('並び順を変更しました。請求書の内容は「保存」で確定してください。'); }
+    try { await saveTenantOrder(supabase, propertyId, nextRows.map((row) => row.tenantId)); await saveBillingCodeOrder(supabase, propertyId, nextRows.map((row) => billingCodeIds[row.values[1]])); setNotice('並び順を変更しました。請求書の内容は「保存」で確定してください。'); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'テナント並び順を保存できませんでした'); setNotice(''); }
   };
   const invoiceLevelColumns = new Set([0, 1, 2, 4, 5, 6, 7, invoiceNoteColumn]);
@@ -638,8 +645,8 @@ function MonthlyInvoicePage({ propertyId, propertyName, period, modeButtons }: {
   const cellEditor = (row: InvoiceRow, column: number, summary: InvoiceRow) => {
     const issued = approvalPending || invoiceStatuses[row.invoiceKey]?.state === 'issued';
     if (column === 2) return <div className="invoice-name-subject" ref={editingSubjectInvoiceKey === row.invoiceKey ? subjectEditorRef : undefined}><button type="button" className="invoice-company-name" aria-label={`${summary.values[2]}の件名を編集`} aria-expanded={editingSubjectInvoiceKey === row.invoiceKey} disabled={issued} onClick={() => setEditingSubjectInvoiceKey((current) => current === row.invoiceKey ? null : row.invoiceKey)}>{summary.values[2]}</button>{editingSubjectInvoiceKey === row.invoiceKey && !issued && <div className="invoice-subject-editor"><label>請求書の件名<input aria-label={`${summary.values[2]}の件名`} value={summary.values[3]} onChange={(event) => updateSubject(row.invoiceKey, event.target.value)} /></label></div>}</div>;
-    if (column === 10) return row.id.includes(':manual:') ? <select className="invoice-due-pattern" aria-label={`明細項目１ ${row.id}`} value={String(row.manualPeriodOffset ?? manualPeriodOptions.find((option) => option.label === row.values[10])?.offset ?? '')} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)}>{manualPeriodOptions.map((option) => <option key={option.label} value={option.offset ?? ''}>{manualPeriodText(calendarYear, period.month, option.offset)}</option>)}</select> : <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)} />;
-    if (column === 11) return <div className="invoice-line-cell"><span className="invoice-line-drag-handle" draggable={!issued && lineItem1Filter === null && lineItem2Filter === null} title="この明細をドラッグして並べ替え" aria-label={`${row.values[11]}をドラッグして並べ替え`} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); setDragLineId(row.id); setDropLine(null); }} onDragEnd={endLineDrag}>⋮⋮</span>{row.id.includes(':manual:') ? <><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && !row.guaranteeFeeId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" className="invoice-line-delete-button" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</> : <input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />}</div>;
+    if (column === 10) return row.id.includes(':manual:') && !row.sourceSpotId ? <select className="invoice-due-pattern" aria-label={`明細項目１ ${row.id}`} value={String(row.manualPeriodOffset ?? manualPeriodOptions.find((option) => option.label === row.values[10])?.offset ?? '')} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)}>{manualPeriodOptions.map((option) => <option key={option.label} value={option.offset ?? ''}>{manualPeriodText(calendarYear, period.month, option.offset)}</option>)}</select> : <input aria-label={`明細項目１ ${row.id}`} value={row.values[10]} disabled={issued} onChange={(event) => updatePeriodText(row.id, event.target.value)} />;
+    if (column === 11) return <div className="invoice-line-cell"><span className="invoice-line-drag-handle" draggable={!issued && lineItem1Filter === null && lineItem2Filter === null} title="この明細をドラッグして並べ替え" aria-label={`${row.values[11]}をドラッグして並べ替え`} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); setDragLineId(row.id); setDropLine(null); }} onDragEnd={endLineDrag}>⋮⋮</span>{row.id.includes(':manual:') && !row.sourceSpotId ? <><input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />{!row.depositId && !row.guaranteeFeeId && <button type="button" aria-label={`${row.values[11]}の追加行を削除`} title="追加行を削除" className="invoice-line-delete-button" disabled={issued} onClick={() => deleteManualRow(row.id)}>削除</button>}</> : <input aria-label={`明細項目２ ${row.id}`} value={row.values[11]} disabled={issued} onChange={(event) => updateCell(row.id, 11, event.target.value)} />}</div>;
     // 税区分は課税・非課税・不課税から選びます。課税の明細だけ税率10%で、消費税の対象になります。
     if (column === 18) return <select className="invoice-due-pattern" aria-label={`税区分 ${row.id}`} value={row.values[18]} disabled={issued} onChange={(event) => updateCell(row.id, 18, event.target.value)}>{!taxCategories.includes(row.values[18] as (typeof taxCategories)[number]) && <option value={row.values[18]}>{row.values[18] || '未設定'}</option>}{taxCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select>;
     if (column === invoiceNoteColumn) return <span className="invoice-note-display">{summary.values[invoiceNoteColumn]}</span>;

@@ -7,7 +7,7 @@
 .operational-garage-items-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .operational-garage-items-heading h3{margin:0;font-size:16px}
 .operational-garage-items-heading button,.operational-garage-remove{padding:7px 11px;border:1px solid #b9c9d3;border-radius:5px;background:#fff;color:#22659f;cursor:pointer}
-.operational-garage-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;align-items:end;gap:12px;padding:12px 15px;border:1px solid #d4e0ea;border-radius:8px;background:#f5f9fc}
+.operational-garage-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:12px;padding:12px 15px;border:1px solid #d4e0ea;border-radius:8px;background:#f5f9fc}
 .operational-garage-row label{display:grid;min-width:0;gap:6px;font-size:13px;font-weight:700}
 .operational-garage-row input,.operational-garage-row select{width:100%;min-height:38px;padding:7px;border:1px solid #b9c9d3;border-radius:5px;background:#fff}
 .operational-garage-remove{height:38px}
@@ -20,6 +20,8 @@
 .operational-record-lines,.operational-contact-lines{display:flex;flex-direction:column;gap:3px}
 .operational-record-lines>span,.operational-contact-lines>span{min-height:1.25em}
 .operational-page .operational-table-wrap tr.operational-garage-billed td{background:#e9edf1;color:#788693}
+.operational-page .operational-table-wrap tr.operational-garage-editable{cursor:pointer}
+.operational-page .operational-table-wrap tr.operational-garage-editable:hover td,.operational-page .operational-table-wrap tr.operational-garage-editable:focus-visible td{background:#e7f1f9}
 .operational-building-field{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;font-size:13px;font-weight:700}
 .operational-building-field>input{width:100%;box-sizing:border-box;min-height:38px;padding:7px;border:1px solid #b9c9d3;border-radius:5px}
 .operational-building-options{position:absolute;z-index:20;top:100%;left:0;right:0;max-height:260px;overflow:auto;background:#fff;border:1px solid #b9c9d3;border-radius:5px;box-shadow:0 8px 18px #0002}

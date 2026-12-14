@@ -1,7 +1,7 @@
 // 請求書作成の金額の出し直しと、入金明細・請求明細への集計を確かめます。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyValues, invalidAmountRows, parseAmount, recalcInvoices, statementRows, taxRateOf, type InvoiceRow } from './invoiceSheet.ts';
+import { alignStatementTenantFloors, emptyValues, includeUnbilledCodes, invalidAmountRows, parseAmount, recalcInvoices, sortInvoiceCardsByTenants, statementChargeRows, statementRows, taxRateOf, type InvoiceRow } from './invoiceSheet.ts';
 
 const line = (invoiceKey: string, index: number, amount: string, category: string, chargeType: string, first: Partial<Record<number, string>> = {}): InvoiceRow => {
   const values = emptyValues();
@@ -59,4 +59,54 @@ test('入金明細・請求明細は、請求書1通を1行にして請求種別
     ['A001', 'テナントA（表示名）', { 賃料: 100000, 電気代: 3000 }, 103000, 10300, 113300, '2026/9/30'],
     ['B001', 'テナントB', { 共益費: 5000 }, 5000, 0, 5000, ''],
   ]);
+});
+
+test('複数コードの請求がない側も明細に表示する', () => {
+  const billed = statementRows([line('T1:C1', 0, '10,000', '課税', '駐車料', { 1: '4136', 2: '天翔物産（固定費）', 12: '1' })]);
+  const codes = [
+    { billing_code_id: 'C1', tenant_id: 'T1', issue_code: '4136', recipient_name: '天翔物産（固定費）', invoice_display_name: null },
+    { billing_code_id: 'C2', tenant_id: 'T1', issue_code: '4135', recipient_name: '天翔物産（変動費）', invoice_display_name: null },
+  ];
+  const rows = includeUnbilledCodes(billed, codes);
+  assert.deepEqual(rows.map((row) => [row.code, row.tenantName, row.total]), [['4136', '天翔物産（固定費）', 11000], ['4135', '天翔物産（変動費）', 0]]);
+  assert.equal(rows[1].amounts['駐車料'] ?? 0, 0);
+  assert.equal(includeUnbilledCodes(rows, codes).length, 2);
+});
+
+test('駐車・駐輪の台数を請求書行から集計する', () => {
+  const rows = statementRows([
+    line('T1:C1', 0, '20,000', '課税', '駐車料', { 12: '2' }),
+    line('T1:C1', 1, '3,000', '課税', '駐輪料', { 12: '3' }),
+  ]);
+  assert.deepEqual(rows[0].counts, { 駐車料: 2, 駐輪料: 3 });
+});
+
+test('発行済み請求書もテナント順に並べ、請求書番号は維持する', () => {
+  const first = line('T1:C1', 0, '1,000', '課税', '賃料', { 0: '18' });
+  const second = line('T2:C2', 0, '2,000', '課税', '賃料', { 0: '19' });
+  const ordered = sortInvoiceCardsByTenants([first, second], ['T2', 'T1']);
+  assert.deepEqual(ordered.map((row) => [row.invoiceKey, row.values[0]]), [['T2:C2', '19'], ['T1:C1', '18']]);
+});
+
+test('同一テナントの複数請求コードは保存したコード順で並ぶ', () => {
+  const fixed = line('T1:C1', 0, '20,000', '課税', '駐車料', { 1: '4136', 0: '1' });
+  const variable = line('T1:C2', 0, '10,000', '課税', 'その他', { 1: '4135', 0: '18' });
+  const codeRank = new Map([['4135', 0], ['4136', 1]]);
+  assert.deepEqual(sortInvoiceCardsByTenants([fixed, variable], ['T1'], codeRank).map((row) => [row.values[1], row.values[0]]), [['4135', '18'], ['4136', '1']]);
+});
+
+test('明細設定にない車庫証明手数料はその他に集計する', () => {
+  const garage = line('T1:C1', 0, '10,000', '課税', '車庫証明発行手数料', { 1: '4135' });
+  assert.deepEqual(statementRows(statementChargeRows([garage], new Set(['駐車料'])))[0].amounts, { その他: 10000 });
+});
+
+test('同じテナントの複数コードは請求がない行も同じ階数を示す', () => {
+  const billed = statementRows([line('T1:C1', 0, '20,000', '課税', '駐車料', { 1: '4136' })]);
+  billed[0].floor = '駐車場';
+  const rows = includeUnbilledCodes(billed, [
+    { billing_code_id: 'C1', tenant_id: 'T1', issue_code: '4136', recipient_name: '天翔物産（固定費）', invoice_display_name: null },
+    { billing_code_id: 'C2', tenant_id: 'T1', issue_code: '4135', recipient_name: '天翔物産（変動費）', invoice_display_name: null },
+  ]);
+  rows[1].floor = '';
+  assert.deepEqual(alignStatementTenantFloors(rows).map((row) => row.floor), ['駐車場', '駐車場']);
 });

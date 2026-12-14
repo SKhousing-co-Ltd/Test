@@ -651,6 +651,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const [tenantId, setTenantId] = useState(String(savedContract.tenant_id ?? tenants.find((item) => item.tenant_name === sourceTenant)?.tenant_id ?? ''));
   const [newTenantName, setNewTenantName] = useState(String(savedContract.new_tenant_name ?? (tenantId ? '' : sourceTenant)));
   const [contractType, setContractType] = useState(String(savedContract.contract_type ?? 'lease'));
+  const [leaseTermType, setLeaseTermType] = useState(String(savedContract.lease_term_type ?? 'ordinary'));
   const [startDate, setStartDate] = useState(String(savedContract.contract_start_date ?? ''));
   const [endDate, setEndDate] = useState(String(savedContract.contract_end_date ?? ''));
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>(savedUnits.map((item) => String(item.unit_id)));
@@ -711,7 +712,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
     const typeOrder: Record<string, number> = { parking: 0, bicycle_parking: 1, signage: 2, antenna: 3, warehouse: 4, office: 5, residential: 6, retail: 7, other: 8 };
     const contractUnitType = ({ parking: 'parking', bicycle_parking: 'bicycle_parking', warehouse: 'warehouse', signage: 'signage', antenna: 'antenna' } as Record<string, string | undefined>)[contractType];
     return units
-      .filter((unit) => unit.property_id === propertyId && unit.is_active && (!contractUnitType || unit.unit_type === contractUnitType || (contractType === 'lease' || contractType === 'ordinary_lease' || contractType === 'fixed_term_lease') && ['office', 'residential', 'retail'].includes(unit.unit_type ?? '')))
+      .filter((unit) => unit.property_id === propertyId && unit.is_active && (!contractUnitType || unit.unit_type === contractUnitType || contractType === 'lease' && ['office', 'residential', 'retail'].includes(unit.unit_type ?? '')))
       .sort((a, b) => (typeOrder[a.unit_type ?? 'other'] ?? 99) - (typeOrder[b.unit_type ?? 'other'] ?? 99) || a.unit_code.localeCompare(b.unit_code, 'ja-JP'));
   }, [contractType, propertyId, units]);
   const saveCreate = async () => {
@@ -720,7 +721,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
     const unitPayload = selectedUnitIds.map((unitId) => ({ unit_id: unitId, ...(unitDrafts[unitId] ?? {}) }));
     const { error } = await supabase.rpc('save_contract_create_draft', {
       p_change_request_id: request.change_request_id, p_expected_row_version: request.row_version,
-      p_contract: { property_id: propertyId, ...(tenantId ? { tenant_id: tenantId } : { new_tenant_name: newTenantName.trim() }), contract_type: contractType, contract_start_date: startDate, contract_end_date: endDate },
+      p_contract: { property_id: propertyId, ...(tenantId ? { tenant_id: tenantId } : { new_tenant_name: newTenantName.trim() }), contract_type: contractType, lease_term_type: leaseTermType, contract_start_date: startDate, contract_end_date: endDate },
       p_units: unitPayload,
     });
     onWorking(false); if (error) { onError(`新規契約の下書きを保存できませんでした: ${error.message}`); return; }
@@ -785,7 +786,8 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
         </select>
       </label>
       {!tenantId && <label>新規テナント名<input value={newTenantName} onChange={(e) => setNewTenantName(e.target.value)} /></label>}
-      <label>契約種別<select value={contractType} onChange={(e) => { setContractType(e.target.value); setSelectedUnitIds([]); setUnitDrafts({}); }}><option value="lease">lease（通常契約）</option><option value="ordinary_lease">普通賃貸借</option><option value="fixed_term_lease">定期賃貸借</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option><option value="warehouse">倉庫</option><option value="signage">看板</option><option value="antenna">アンテナ</option><option value="other">その他</option></select></label>
+      <label>契約種別<select value={contractType} onChange={(e) => { setContractType(e.target.value); setSelectedUnitIds([]); setUnitDrafts({}); }}><option value="lease">賃貸借</option><option value="parking">駐車場</option><option value="bicycle_parking">駐輪場</option><option value="warehouse">倉庫</option><option value="signage">看板</option><option value="antenna">アンテナ</option><option value="other">その他</option></select></label>
+      <label>契約形態<select value={leaseTermType} onChange={(e) => setLeaseTermType(e.target.value)}><option value="ordinary">普通賃貸借</option><option value="fixed_term">定期賃貸借</option></select></label>
       <label>開始日<input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} /></label><label>終了日<input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} /></label>
     </div>
     <div className="change-unit-picker"><strong>リーシング区画（{propertyUnits.length}件）</strong><p className="muted">契約種別に合う区画だけを表示しています。契約種別を変更すると候補も切り替わります。</p>{propertyUnits.map((unit) => <label key={unit.unit_id} className="check"><input type="checkbox" checked={selectedUnitIds.includes(unit.unit_id)} onChange={(e) => setSelectedUnitIds((current) => e.target.checked ? [...current, unit.unit_id] : current.filter((id) => id !== unit.unit_id))} />{unit.floor_label ?? '階未設定'}｜{unit.unit_code} {unit.unit_name ?? ''}（{unit.unit_type === 'parking' ? '駐車場' : unit.unit_type === 'bicycle_parking' ? '駐輪場' : unit.unit_type === 'signage' ? '看板' : unit.unit_type === 'antenna' ? 'アンテナ' : unit.unit_type === 'warehouse' ? '倉庫' : unit.unit_type === 'office' ? '貸室' : unit.unit_type ?? '区画'}）</label>)}</div>

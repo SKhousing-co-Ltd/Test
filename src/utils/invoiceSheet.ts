@@ -143,11 +143,19 @@ export function reorderInvoiceCards(rows: InvoiceRow[], invoiceKeys: string[]): 
   });
 }
 
-export function orderInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[]): InvoiceRow[] {
+export function orderInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[], codeRank = new Map<string, number>()): InvoiceRow[] {
   const rank = new Map(tenantIds.map((tenantId, index) => [tenantId, index]));
   const cards = [...new Map(rows.map((row) => [row.invoiceKey, row])).values()];
-  cards.sort((left, right) => (rank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER));
+  cards.sort((left, right) => (rank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(left.values[1]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(right.values[1]) ?? Number.MAX_SAFE_INTEGER));
   return reorderInvoiceCards(rows, cards.map((row) => row.invoiceKey));
+}
+
+// 発行済み請求書の番号を変えず、表示順だけを共通のテナント順に揃えます。
+export function sortInvoiceCardsByTenants(rows: InvoiceRow[], tenantIds: string[], codeRank = new Map<string, number>()): InvoiceRow[] {
+  const rank = new Map(tenantIds.map((tenantId, index) => [tenantId, index]));
+  const groups = new Map<string, InvoiceRow[]>();
+  for (const row of rows) groups.set(row.invoiceKey, [...(groups.get(row.invoiceKey) ?? []), row]);
+  return [...groups.values()].sort((left, right) => (rank.get(left[0].tenantId) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right[0].tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(left[0].values[1]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(right[0].values[1]) ?? Number.MAX_SAFE_INTEGER)).flat();
 }
 
 // 保存済みの請求書に、確定後に追加された0円の電気代増額分だけを補います。
@@ -304,7 +312,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   const meterPromise = loadMeterInvoiceData(client, propertyId, calendarYear, month)
     .then((data) => ({ data, error: '' }))
     .catch((meterError: unknown) => ({ data: null, error: meterError instanceof Error ? meterError.message : '検針データを読み込めませんでした' }));
-  const [rentRollResult, monthEndRentRollResult, previousRentRollResult, nextRentRollResult, codeResult, allocationResult, unitResult, billingUnitMemberResult, meterContractResult, lineAllocationResult, typeResult, assetItemResult, splitResult, splitAssignmentResult, splitUnitAssignmentResult, periodResult, savedOrder, meterResult] = await Promise.all([
+  const [rentRollResult, monthEndRentRollResult, previousRentRollResult, nextRentRollResult, codeResult, allocationResult, unitResult, billingUnitMemberResult, meterContractResult, lineAllocationResult, typeResult, assetItemResult, splitResult, splitAssignmentResult, splitUnitAssignmentResult, periodResult, savedOrder, meterResult, otherAllocationResult] = await Promise.all([
     client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: referenceDate }),
     client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: lastDate }),
     client.rpc('rent_roll_list_with_terms_at_date', { p_property_id: propertyId, p_as_of_date: previousMonthEnd }),
@@ -323,6 +331,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     client.from('asset_billing_period_pattern').select('billing_period_pattern_id, pattern_name, start_month_offset, start_day_type, start_meter_day_offset, end_month_offset, end_day_type, end_meter_day_offset').eq('asset_id', propertyId).order('sort_order'),
     loadSavedTenantOrder(client, propertyId),
     meterPromise,
+    client.from('billing_code_allocation_group').select('tenant_id, other_billing_code_id').eq('asset_id', propertyId).eq('allocation_mode', 'line_item'),
   ]);
   if (rentRollResult.error || codeResult.error) throw new Error(`請求データを読み込めませんでした: ${rentRollResult.error?.message ?? codeResult.error?.message}`);
   if (monthEndRentRollResult.error || previousRentRollResult.error || nextRentRollResult.error) throw new Error(`請求期間の契約を読み込めませんでした: ${monthEndRentRollResult.error?.message ?? previousRentRollResult.error?.message ?? nextRentRollResult.error?.message}`);
@@ -337,6 +346,12 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   // ここで取れないと請求書キーが unassigned:single になり、分割設定自体が参照されません。
   for (const code of codes) if (code.tenant_id && !primaryCodeByTenant.has(code.tenant_id)) primaryCodeByTenant.set(code.tenant_id, code);
   for (const code of codes) if (code.tenant_id && code.is_primary) primaryCodeByTenant.set(code.tenant_id, code);
+  if (otherAllocationResult.error) throw new Error(`その他の請求コード割り当てを読み込めませんでした: ${otherAllocationResult.error.message}`);
+  const otherCodeByTenant = new Map<string, BillingCode>();
+  for (const group of otherAllocationResult.data ?? []) {
+    const code = codeById.get(group.other_billing_code_id ?? '');
+    if (group.tenant_id && code && code.tenant_id === group.tenant_id) otherCodeByTenant.set(group.tenant_id, code);
+  }
   // 入金期日・請求期間は契約の請求条件から決めます。契約に紐づかない明細（検針データなど）は既定値です。
   const contractIds = [...new Set([...rentRollSources.values()].map((source) => source.lease_contract_id).filter((id): id is string => Boolean(id)))];
   const [outgoingLinksResult, incomingLinksResult] = contractIds.length ? await Promise.all([
@@ -500,7 +515,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
         : monthlyAmount;
       if (!amount) continue;
       const itemName = lineItemName(source, item);
-      const target = (source.lease_contract_id ? mainBillingCodeBySourceContract.get(source.lease_contract_id) : undefined) ?? codeByTenantItem.get(`${source.tenant_id}:${itemName}`) ?? (source.lease_contract_id ? codeByContract.get(source.lease_contract_id) : undefined) ?? primaryCodeByTenant.get(source.tenant_id);
+      const target = (source.lease_contract_id ? mainBillingCodeBySourceContract.get(source.lease_contract_id) : undefined) ?? codeByTenantItem.get(`${source.tenant_id}:${itemName}`) ?? (lineItemIdByChargeName.has(itemName) ? undefined : otherCodeByTenant.get(source.tenant_id)) ?? (source.lease_contract_id ? codeByContract.get(source.lease_contract_id) : undefined) ?? primaryCodeByTenant.get(source.tenant_id);
       const split = target ? splitByCode.get(target.billing_code_id) : undefined; const lineItemId = lineItemIdByChargeName.get(itemName); const splitAssignment = split?.assignments?.find((assignment) => assignment.asset_billing_line_item_id === lineItemId); const sourceUnitId = source.lease_contract_id ? unitIdBySource.get(`${source.lease_contract_id}:${source.unit_code}`) : undefined; const splitKey = split?.split_mode === 'unit' ? `invoice:${unitInvoiceNumber(split, [sourceUnitId])}` : split?.split_mode === 'line_item' ? `invoice:${splitAssignment?.invoice_number ?? 1}` : split?.split_mode === 'line_item_unit' ? `invoice:${splitAssignment?.invoice_number ?? unitInvoiceNumber(split, [sourceUnitId])}` : 'single';
       const billedByAssetId = source.lease_contract_id ? targetAssetByMainContract.get(outgoingLinks.get(source.lease_contract_id) ?? '') : undefined;
       const key = `${source.tenant_id}:${target?.billing_code_id ?? 'unassigned'}:${splitKey}${billedByAssetId ? `:cross:${source.lease_contract_id}` : ''}`; const invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: target?.issue_code ?? '未採番', tenantName: source.tenant_name, floor: source.floor_label ?? '', displayName: target?.invoice_display_name ?? null, subject: target?.invoice_subject ?? null, unitNames: new Set<string>(), subjectUnits: [], lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [], billedByAssetId, sourceContractId: billedByAssetId ? source.lease_contract_id ?? undefined : undefined };
@@ -515,7 +530,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   for (const line of (meterData?.lines ?? []) as MeterInvoiceLine[]) {
     const assetItem = line.lineItemId ? assetItemById.get(line.lineItemId) : undefined;
     const chargeName = assetItem ? typeNameById.get(assetItem.billing_charge_type_id) : undefined;
-    const target = (chargeName ? codeByTenantItem.get(`${line.tenantId}:${chargeName}`) : undefined) ?? primaryCodeByTenant.get(line.tenantId);
+    const target = (chargeName ? codeByTenantItem.get(`${line.tenantId}:${chargeName}`) : undefined) ?? (!assetItem ? otherCodeByTenant.get(line.tenantId) : undefined) ?? primaryCodeByTenant.get(line.tenantId);
     const split = target ? splitByCode.get(target.billing_code_id) : undefined;
     const splitAssignment = split?.assignments?.find((assignment) => assignment.asset_billing_line_item_id === line.lineItemId);
     const prefix = line.settlementUnitId ? `${line.tenantId}:deposit:${line.settlementUnitId}:` : `${line.tenantId}:${target?.billing_code_id ?? 'unassigned'}:`;
@@ -750,7 +765,7 @@ export async function saveInvoiceSheet(client: SupabaseClient, propertyId: strin
 // 請求書1通を明細の1行にします。請求種別ごとの金額は明細の金額を請求種別で合計し、税抜・消費税・税込は請求書の金額を使います。
 export type StatementRow = {
   key: string; tenantId: string; code: string; floor: string; tenantName: string;
-  amounts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
+  amounts: Record<string, number>; counts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
 };
 export function statementRows(rows: InvoiceRow[]): StatementRow[] {
   const result = new Map<string, StatementRow>();
@@ -759,12 +774,41 @@ export function statementRows(rows: InvoiceRow[]): StatementRow[] {
     if (!statement) {
       statement = {
         key: row.invoiceKey, tenantId: row.tenantId, code: row.values[1], floor: row.floor, tenantName: row.settlementUnitId ? `敷金精算（${row.tenantName}）` : row.values[2] || row.tenantName,
-        amounts: {}, subtotal: numberValue(row.values[5]), tax: numberValue(row.values[6]), total: numberValue(row.values[7]), dueDate: row.values[4],
+        amounts: {}, counts: {}, subtotal: numberValue(row.values[5]), tax: numberValue(row.values[6]), total: numberValue(row.values[7]), dueDate: row.values[4],
       };
       result.set(row.invoiceKey, statement);
     }
     const chargeType = row.chargeType ?? '';
     statement.amounts[chargeType] = (statement.amounts[chargeType] ?? 0) + numberValue(row.values[15]);
+    if (/駐車|駐輪/.test(chargeType)) statement.counts[chargeType] = (statement.counts[chargeType] ?? 0) + numberValue(row.values[12]);
   }
   return [...result.values()];
+}
+
+export type StatementBillingCode = { billing_code_id: string; tenant_id: string | null; issue_code: string; recipient_name: string; invoice_display_name: string | null; tenant?: { tenant_name: string } | { tenant_name: string }[] | null };
+
+export function includeUnbilledCodes(rows: StatementRow[], codes: StatementBillingCode[]): StatementRow[] {
+  const countsByTenant = new Map<string, number>();
+  for (const code of codes) if (code.tenant_id) countsByTenant.set(code.tenant_id, (countsByTenant.get(code.tenant_id) ?? 0) + 1);
+  const existing = new Set(rows.map((row) => row.code));
+  const result = [...rows];
+  for (const code of codes) {
+    if (!code.tenant_id || (countsByTenant.get(code.tenant_id) ?? 0) < 2 || existing.has(code.issue_code)) continue;
+    const tenant = Array.isArray(code.tenant) ? code.tenant[0] : code.tenant;
+    const sibling = [...result].reverse().find((row) => row.tenantId === code.tenant_id);
+    const index = sibling ? result.findIndex((row) => row.key === sibling.key) + 1 : result.length;
+    result.splice(index, 0, { key: `unbilled:${code.billing_code_id}`, tenantId: code.tenant_id, code: code.issue_code, floor: sibling?.floor ?? '', tenantName: code.invoice_display_name || code.recipient_name || tenant?.tenant_name || '', amounts: {}, counts: {}, subtotal: 0, tax: 0, total: 0, dueDate: '' });
+    existing.add(code.issue_code);
+  }
+  return result;
+}
+
+export function alignStatementTenantFloors(rows: StatementRow[]): StatementRow[] {
+  const floorByTenant = new Map<string, string>();
+  for (const row of rows) if (row.tenantId && row.floor && !floorByTenant.has(row.tenantId)) floorByTenant.set(row.tenantId, row.floor);
+  return rows.map((row) => ({ ...row, floor: floorByTenant.get(row.tenantId) ?? row.floor }));
+}
+
+export function statementChargeRows(rows: InvoiceRow[], knownChargeTypes: Set<string>): InvoiceRow[] {
+  return rows.map((row) => knownChargeTypes.has(row.chargeType) ? row : { ...row, chargeType: 'その他' });
 }

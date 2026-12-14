@@ -98,3 +98,21 @@ export async function saveTenantOrder(client: SupabaseClient, assetId: string, t
   );
   if (error) throw new Error(`テナント並び順を保存できませんでした: ${error.message}`);
 }
+
+export type SavedBillingCodeOrder = { billing_code_id: string; sort_order: number };
+
+export async function loadSavedBillingCodeOrder(client: SupabaseClient, assetId: string): Promise<SavedBillingCodeOrder[]> {
+  const { data, error } = await client.from('asset_billing_code_order').select('billing_code_id,sort_order').eq('asset_id', assetId);
+  if (error) throw new Error(`請求コードの並び順を読み込めませんでした: ${error.message}`);
+  return (data ?? []) as SavedBillingCodeOrder[];
+}
+
+export async function saveBillingCodeOrder(client: SupabaseClient, assetId: string, billingCodeIds: string[]): Promise<void> {
+  const visible = [...new Set(billingCodeIds.filter(Boolean))];
+  if (!visible.length) return;
+  const existing = (await loadSavedBillingCodeOrder(client, assetId)).sort((left, right) => left.sort_order - right.sort_order);
+  const visibleSet = new Set(visible);
+  const ordered = [...visible, ...existing.map((row) => row.billing_code_id).filter((id) => !visibleSet.has(id))];
+  const { error } = await client.from('asset_billing_code_order').upsert(ordered.map((billing_code_id, sort_order) => ({ asset_id: assetId, billing_code_id, sort_order })), { onConflict: 'asset_id,billing_code_id' });
+  if (error) throw new Error(`請求コードの並び順を保存できませんでした: ${error.message}`);
+}

@@ -213,6 +213,20 @@ test('請求先コードが1件だけならメイン未設定でも請求書に�
   assert.match(row.invoiceKey, /:bc-A:single$/);
 });
 
+test('ビルの明細項目にない請求を「その他」のテナントコードへ割り当てる', async () => {
+  const primary = code('A', '4135');
+  const other = { ...code('A', '4136'), billing_code_id: 'bc-other', is_primary: false };
+  const rows = (await buildInvoiceSheet(fakeClient({
+    billing_code: [primary, other],
+    billing_code_allocation_group: [{ tenant_id: 'A', allocation_mode: 'line_item', other_billing_code_id: 'bc-other', asset_id: 'p' }],
+    billing_charge_type: [{ billing_charge_type_id: 'rent-type', charge_type_name: '賃料' }],
+    asset_billing_line_item: [{ asset_billing_line_item_id: 'rent-item', billing_charge_type_id: 'rent-type', line_item_name: '賃料', display_name: '賃料' }],
+    billing_code_line_item_allocation: [{ billing_code_id: 'bc-A', line_item: { asset_billing_line_item_id: 'rent-item', billing_charge_type_id: 'rent-type' }, group: { tenant_id: 'A' } }],
+    lease_contract: [terms('c1')],
+  }, [{ ...source('c1', 'A', 100000), other_monthly_amount: 1000 }]), 'p', '物件', 2026, 10)).sheet.rows;
+  assert.deepEqual(rows.map((row) => [row.values[11], row.values[1]]), [['賃料', '4135'], ['その他', '4136']]);
+});
+
 test('既定の条件：当月末日（土日祝は前日）・翌月分', async () => {
   const client = fakeClient({ billing_code: [code('A', '1001')], lease_contract: [terms('c1')] }, [source('c1', 'A', 100000)]);
   const { sheet, termsNotice } = await buildInvoiceSheet(client, 'p', '物件', 2026, 10);

@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { resolvePresidentApprovalStatus } from './appsuiteApprovalStatus.ts';
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -185,16 +186,27 @@ export async function enrichRingiNumbers(records: AppsuiteRecord[], existing: Ma
       const shouldFetchDetail = changedRecord && (needsPresidentApproval || needsRingiNumber) || (!stored?.president_approval_fetched_at && needsPresidentApproval);
       const detail = shouldFetchDetail ? await fetchApprovalDetails(record.app_id, record.data_id) : null;
       const rawPayload = { ...record.raw_payload };
+      const hasListPresidentApproval = Object.prototype.hasOwnProperty.call(record.raw_payload, '社長決裁');
+      const hasDetailPresidentApproval = detail !== null
+        && Object.prototype.hasOwnProperty.call(detail.record, '社長決裁');
       // Some AppSuite forms omit the president decision field from list_data.
       // Preserve the prior synced value for unchanged rows and fill it from get_data
       // for new/updated rows so request creation never relies on approval_status.
       if (rawPayload['社長決裁'] === undefined && storedPayload['社長決裁'] !== undefined) rawPayload['社長決裁'] = storedPayload['社長決裁'];
       if (detail?.record['社長決裁'] !== undefined) rawPayload['社長決裁'] = detail.record['社長決裁'];
+      const presidentApprovalStatus = resolvePresidentApprovalStatus({
+        listFieldPresent: hasListPresidentApproval,
+        listStatus: record.president_approval_status,
+        detailFieldPresent: hasDetailPresidentApproval,
+        detailStatus: detail?.president_approval_status ?? null,
+        storedStatus: stored?.president_approval_status ?? null,
+        storedPayloadStatus: storedPayload['社長決裁'] ? value(storedPayload, '社長決裁') : null,
+      });
       enriched[index] = {
         ...record,
         raw_payload: rawPayload,
         ringi_number: record.ringi_number ?? detail?.ringi_number ?? stored?.ringi_number ?? null,
-        president_approval_status: record.president_approval_status ?? detail?.president_approval_status ?? stored?.president_approval_status ?? (storedPayload['社長決裁'] ? value(storedPayload, '社長決裁') : null),
+        president_approval_status: presidentApprovalStatus,
         president_approval_fetched_at: record.president_approval_status !== null || record.raw_payload['社長決裁'] !== undefined || detail
           ? stored?.president_approval_fetched_at ?? new Date().toISOString()
           : stored?.president_approval_fetched_at ?? null,
