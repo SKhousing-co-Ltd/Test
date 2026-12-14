@@ -209,7 +209,7 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
   const loadApprovalCandidates = async () => {
     if (!supabase) return;
     setApprovalsLoading(true);
-    const { data, error: approvalError } = await supabase.rpc('list_contract_approval_link_candidates', {
+    const { data, error: approvalError } = await supabase.rpc('list_contract_approval_link_candidates_v3', {
       p_lease_contract_id: contract.lease_contract_id,
     });
     setApprovalsLoading(false);
