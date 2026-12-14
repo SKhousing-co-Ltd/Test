@@ -92,6 +92,7 @@ type RentRollRow = {
   tenantName: string;
   leaseTermLabel: string;
   contractPeriod: string;
+  remarks: string;
   area: number | null;
   rent: number;
   commonCharge: number;
@@ -322,6 +323,7 @@ function toRentRollRow(source: RentRollSource, asOfDate: string): RentRollRow {
     tenantName: parkingUnavailable ? "" : (source.tenant_name ?? ""),
     leaseTermLabel,
     contractPeriod,
+    remarks: source.contract_notes ?? "",
     area: source.leased_area_sqm ?? source.rentable_area_sqm,
     rent: parkingUnavailable ? 0 : Number(source.monthly_rent_amount ?? 0),
     commonCharge: parkingUnavailable
@@ -392,6 +394,7 @@ function toSnapshotRow(
     tenantName: source.tenant_name ?? "",
     leaseTermLabel: "—",
     contractPeriod: "—",
+    remarks: source.review_flags ?? "",
     area: source.area_sqm,
     areaTsubo: source.area_tsubo,
     rent: occupied ? rent : 0,
@@ -448,6 +451,7 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
   const [asOfDate, setAsOfDate] = useState(today);
   const [loadingProperties, setLoadingProperties] = useState(true);
   const [loadingRows, setLoadingRows] = useState(false);
+  const [exportingWorkbook, setExportingWorkbook] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedLeaseContractUnitId, setSelectedLeaseContractUnitId] =
     useState<string | null>(null);
@@ -819,6 +823,51 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
     (property) => property.propertyId === propertyId,
   );
 
+  const exportRentRoll = async () => {
+    if (!selectedProperty || loadingRows || filteredRows.length === 0) return;
+    setExportingWorkbook(true);
+    try {
+      const { downloadRentRollWorkbook } = await import("./utils/rentRollExport");
+      await downloadRentRollWorkbook({
+        propertyName: selectedProperty.propertyName,
+        asOfDate,
+        rows: filteredRows.map((row) => ({
+          status: row.status,
+          floor: row.floor,
+          unitName: row.parkingSpaceNumber ? `枠 ${row.parkingSpaceNumber}` : row.unitName,
+          unitCode: row.unitCode,
+          tenantName: row.tenantName,
+          area: row.area,
+          rent: row.rent,
+          commonCharge: row.commonCharge,
+          rentCommonTotal: row.rentCommonTotal,
+          parkingAmount: row.parkingAmount,
+          otherMonthlyAmount: row.otherMonthlyAmount,
+          deposit: row.deposit,
+          securityDeposit: row.securityDeposit,
+          keyMoney: row.keyMoney,
+          renewalFee: row.renewalFee,
+          parkingScope: row.parkingScope === "internal" ? "内駐" : row.parkingScope === "external" ? "外駐" : "",
+          parkingAccessCode: row.parkingAccessCode,
+          parkingVehicle: row.parkingVehicle,
+          contractPeriod: row.contractPeriod,
+          leaseTermLabel: row.leaseTermLabel,
+          remarks: row.remarks,
+          utilities: shownUtilityColumns.map((column) => {
+            const value = utilityValueOf(row, column);
+            return value?.variable ? "変動" : value?.value ?? null;
+          }),
+        })),
+        utilityColumns: shownUtilityColumns.map((column) => ({ group: column.group, label: column.label })),
+      });
+    } catch (exportError) {
+      const message = exportError instanceof Error ? exportError.message : String(exportError);
+      setError(`Excelファイルを作成できませんでした: ${message}`);
+    } finally {
+      setExportingWorkbook(false);
+    }
+  };
+
   const saveSelectedProductCategories = (categories: ProductCategory[]) => {
     setSelectedProductCategories(categories);
     if (!propertyId) return;
@@ -1062,6 +1111,9 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
             </p>
           </div>
           <div className="rent-roll-table-controls" aria-label="一覧のスクロール操作">
+            <button type="button" className="secondary-button" onClick={() => void exportRentRoll()} disabled={loadingRows || exportingWorkbook || filteredRows.length === 0}>
+              {exportingWorkbook ? "Excel作成中…" : "Excel出力"}
+            </button>
             <span>{tableScrollPosition === "left" ? "左端" : tableScrollPosition === "right" ? "右端" : "中央"}を表示中</span>
             <button type="button" className="secondary-button" onClick={() => tableWrapRef.current?.scrollBy({ left: -640, behavior: "smooth" })} aria-label="表を左へ移動">← 左へ</button>
             <button type="button" className="secondary-button" onClick={() => tableWrapRef.current?.scrollBy({ left: 640, behavior: "smooth" })} aria-label="表を右へ移動">右へ →</button>
