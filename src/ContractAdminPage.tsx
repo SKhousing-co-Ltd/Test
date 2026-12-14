@@ -17,6 +17,7 @@ type Contract = {
   lease_contract_id: string;
   contract_status: string;
   contract_type: string | null;
+  lease_term_type: "ordinary" | "fixed_term" | null;
   contract_start_date: string | null;
   contract_end_date: string | null;
   contract_content_reviewed_at?: string | null;
@@ -68,7 +69,8 @@ const initial: Draft = {
   unit_code: "",
   unit_name: "",
   unit_type: "other",
-  contract_type: "other",
+  contract_type: "lease",
+  lease_term_type: "ordinary",
   contract_status: "draft",
   contract_start_date: "",
   contract_end_date: "",
@@ -192,7 +194,7 @@ export function ContractAdminPage() {
     const result = await supabase
       .from("lease_contract")
       .select(
-        "lease_contract_id, contract_status, contract_type, contract_start_date, contract_end_date, contract_content_reviewed_at, contract_document_completed_at, btob_registered_at, tenant:tenant_master(tenant_name), contract_units:lease_contract_unit!inner(lease_contract_unit_id, unit_id, row_version, lease_start_date, lease_end_date, monthly_rent_amount, monthly_common_charge_amount, deposit_amount, terms:lease_contract_unit_term(lease_contract_unit_term_id, lease_contract_amendment_id, effective_from, effective_to, monthly_rent_amount, monthly_common_charge_amount), unit:unit_master!inner(property_id, unit_code, unit_name, floor_label, unit_type))",
+        "lease_contract_id, contract_status, contract_type, lease_term_type, contract_start_date, contract_end_date, contract_content_reviewed_at, contract_document_completed_at, btob_registered_at, tenant:tenant_master(tenant_name), contract_units:lease_contract_unit!inner(lease_contract_unit_id, unit_id, row_version, lease_start_date, lease_end_date, monthly_rent_amount, monthly_common_charge_amount, deposit_amount, terms:lease_contract_unit_term(lease_contract_unit_term_id, lease_contract_amendment_id, effective_from, effective_to, monthly_rent_amount, monthly_common_charge_amount), unit:unit_master!inner(property_id, unit_code, unit_name, floor_label, unit_type))",
       )
       .eq("contract_units.unit.property_id", propertyId)
       .order("updated_at", { ascending: false });
@@ -303,7 +305,8 @@ export function ContractAdminPage() {
       unit_code: unit.unit_code,
       unit_name: unit.unit_name ?? "",
       unit_type: unit.unit_type,
-      contract_type: row.contract_type ?? "other",
+      contract_type: row.contract_type ?? "lease",
+      lease_term_type: row.lease_term_type ?? "",
       contract_status: row.contract_status,
       contract_start_date: row.contract_start_date ?? "",
       contract_end_date: row.contract_end_date ?? "",
@@ -403,6 +406,11 @@ export function ContractAdminPage() {
                 {c.contract_type
                   ? (contractTypeLabels[c.contract_type] ?? c.contract_type)
                   : "種別未設定"} /{" "}
+                {c.lease_term_type === "ordinary"
+                  ? "普通賃貸借"
+                  : c.lease_term_type === "fixed_term"
+                    ? "定期賃貸借"
+                    : "形態未確認"} /{" "}
                 {contractUnitLabels(c.contract_units)}
               </option>
             ))}
@@ -478,13 +486,24 @@ export function ContractAdminPage() {
               value={draft.contract_type}
               onChange={(e) => update("contract_type", e.target.value)}
             >
+              <option value="lease">賃貸借</option>
               <option value="signage">看板</option>
               <option value="antenna">アンテナ</option>
               <option value="warehouse">倉庫</option>
               <option value="parking">駐車場</option>
               <option value="bicycle_parking">駐輪場</option>
               <option value="other">その他</option>
-              <option value="ordinary_lease">普通賃貸借</option>
+            </select>
+          </label>
+          <label>
+            契約形態
+            <select
+              value={draft.lease_term_type}
+              onChange={(e) => update("lease_term_type", e.target.value)}
+            >
+              <option value="">未確認</option>
+              <option value="ordinary">普通賃貸借</option>
+              <option value="fixed_term">定期賃貸借</option>
             </select>
           </label>
           <label>
