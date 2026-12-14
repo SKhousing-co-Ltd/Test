@@ -35,11 +35,17 @@ begin
   exception when not_null_violation then null;
   end;
 
-  insert into public.appsuite_record(app_id, data_id, workflow_type, approval_status, property_name, tenant_name, source_updated_at, raw_payload)
-  values ('TEST-CONTRACT-CREATE', 'new-1', '新規契約', '完了', 'テスト物件', 'テストテナント', '2026-02-01T00:00:00Z', '{"稟議番号":{"val":"TEST-NEW-1"}}');
+  insert into public.appsuite_record(app_id, data_id, workflow_type, approval_status, president_approval_status, ringi_number, property_name, tenant_name, source_updated_at, raw_payload)
+  values ('TEST-CONTRACT-CREATE', 'new-1', '新規契約', '完了', '社長決裁済', 'TEST-NEW-1', 'テスト物件', 'テストテナント', '2026-02-01T00:00:00Z', '{"稟議番号":{"val":"TEST-NEW-1"},"社長決裁":{"val":"社長決裁済"}}');
 
   if (select count(*) from public.change_request where source_record_key = 'TEST-CONTRACT-CREATE:new-1' and request_type = 'contract_create') <> 1 then
     raise exception '運用開始日以降の決裁済み新規契約は1件の対応依頼を作る必要があります';
+  end if;
+
+  insert into public.appsuite_record(app_id, data_id, workflow_type, approval_status, ringi_number, property_name, tenant_name, source_updated_at, raw_payload)
+  values ('TEST-CONTRACT-CREATE', 'pending-1', '新規契約', '決裁待', 'TEST-PENDING-1', 'テスト物件', 'テストテナント', '2026-02-02T00:00:00Z', '{"稟議番号":{"val":"TEST-PENDING-1"}}');
+  if exists (select 1 from public.change_request where source_record_key = 'TEST-CONTRACT-CREATE:pending-1') then
+    raise exception '社長決裁前の契約稟議は対応依頼へ展開してはいけません';
   end if;
 
   update public.appsuite_record set revision = '2' where app_id = 'TEST-CONTRACT-CREATE' and data_id = 'new-1';
@@ -75,9 +81,9 @@ begin
   values ('TEST-CONTRACT-REFERENCE', 'target-1', '新規契約', '完了', ' TEST-CAN-001 ', '2025-01-01T00:00:00Z', '{}')
   returning appsuite_record_id into v_target_id;
 
-  insert into public.appsuite_record(app_id, data_id, workflow_type, approval_status, ringi_number, source_updated_at, raw_payload)
-  values ('TEST-CONTRACT-CANCEL', 'cancel-1', '決裁済み稟議取消', '完了', 'TEST-CANCEL-1', '2026-02-02T00:00:00Z',
-    '{"取下稟議番号":{"val":"test-can-001"},"取下理由":{"val":"テスト取消"}}')
+  insert into public.appsuite_record(app_id, data_id, workflow_type, approval_status, president_approval_status, ringi_number, source_updated_at, raw_payload)
+  values ('TEST-CONTRACT-CANCEL', 'cancel-1', '決裁済み稟議取消', '完了', '社長決裁済', 'TEST-CANCEL-1', '2026-02-02T00:00:00Z',
+    '{"社長決裁":{"val":"社長決裁済"},"取下稟議番号":{"val":"test-can-001"},"取下理由":{"val":"テスト取消"}}')
   returning appsuite_record_id into v_cancel_source_id;
 
   if not exists (
