@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { beginSpotReissue, changeSpotPostingMonth, issueSpot, selectedSpotRows, spotInvoicesForMonth, visibleSpotInvoices } from './spotInvoices.ts';
+import { beginSpotReissue, changeSpotPostingMonth, consolidateGarageCertificateRows, issueSpot, selectedSpotRows, spotInvoicesForMonth, visibleSpotInvoices } from './spotInvoices.ts';
 import type { InvoiceRow, InvoiceSheet, SpotInvoice } from './invoiceSheet.ts';
 
 const row = (id: string): InvoiceRow => {
@@ -10,6 +10,17 @@ const row = (id: string): InvoiceRow => {
 };
 const spot = (id: string, postingMonth: string): SpotInvoice => ({ id, postingMonth, createdAt: '2026-11-24T00:00:00Z', state: 'draft', rows: [row(id)] });
 const sheet = (spotInvoices: SpotInvoice[]): InvoiceSheet => ({ rows: [], spotInvoices, duePatternByInvoice: {}, dueDateByPattern: {}, periodPatternByRow: {}, periodRangeByPattern: {}, invoiceNote: '', showInvoiceNote: false });
+
+test('管理表で1行の車庫証明は明細も1行にまとめ、同じ記録の重複は加算しない', () => {
+  const first = row('garage-1'); first.invoiceKey = 'garage'; first.garageCertificateRecordId = 'record-1'; first.values[15] = '10,000';
+  const duplicate = { ...first, id: 'duplicate', values: [...first.values] };
+  assert.equal(consolidateGarageCertificateRows({ ...spot('garage', ''), rows: [first, duplicate] }).rows[0].values[15], '10,000');
+  const second = row('garage-2'); second.invoiceKey = 'garage'; second.garageCertificateRecordId = 'record-2'; second.values[15] = '10,000';
+  const result = consolidateGarageCertificateRows({ ...spot('garage', ''), rows: [first, second] });
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].values[12], '2');
+  assert.equal(result.rows[0].values[15], '20,000');
+});
 
 test('発行月と異なる計上月にも、スポット請求書を一度だけ集計する', () => {
   const future = issueSpot(spot('future', '2027-02-01'), '2026-11-24T00:00:00Z');
@@ -41,6 +52,16 @@ test('車庫証明は最終確定月より後に表示し、確定した月の�
   const issued = issueSpot({ ...pending, postingMonth: '2027-01-01' }, '2027-01-15T00:00:00Z');
   assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-01-01', '2027-01-01').map((item) => item.id), ['garage']);
   assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-02-01', '2027-01-01'), []);
+});
+
+test('カード発注の未発行明細は登録月を過ぎてもスポット発行に表示する', () => {
+  const pending = spot('card-order', '');
+  pending.rows[0].id = 'security-card:manual:card-order';
+  const sources = { 'card-order': '2026-11-01' };
+  assert.deepEqual(visibleSpotInvoices([pending], sources, '2026-12-01', '2026-11-01').map((item) => item.id), ['card-order']);
+  assert.deepEqual(visibleSpotInvoices([pending], sources, '2026-10-01', ''), []);
+  const issued = issueSpot({ ...pending, postingMonth: '2026-12-01' }, '2026-12-14T00:00:00Z');
+  assert.deepEqual(visibleSpotInvoices([issued], sources, '2027-01-01', '2026-12-01'), []);
 });
 
 test('選択した明細だけを分け、残る先頭行にも請求書情報を引き継ぐ', () => {

@@ -3,6 +3,20 @@ import { reissuePrefix } from './invoiceIssuance.ts';
 
 export const monthStart = (year: number, month: number) => `${year}-${String(month).padStart(2, '0')}-01`;
 
+// 管理表と同じ発行単位で車庫証明の明細を1行にまとめる。
+export function consolidateGarageCertificateRows(spot: SpotInvoice): SpotInvoice {
+  const garageRows = spot.rows.filter((row) => row.garageCertificateRecordId);
+  if (garageRows.length < 2) return spot;
+  const unique = [...new Map(garageRows.map((row) => [row.garageCertificateRecordId!, row])).values()];
+  const first = garageRows[0];
+  const total = unique.reduce((sum, row) => sum + Number((row.values[15] || '0').replace(/,/g, '')), 0);
+  const values = [...first.values];
+  values[12] = String(unique.length);
+  values[15] = total.toLocaleString('ja-JP');
+  if (unique.some((row) => row.values[14] !== first.values[14])) values[14] = '';
+  return { ...spot, rows: recalcInvoices(spot.rows.flatMap((row) => row === first ? [{ ...first, values }] : row.garageCertificateRecordId ? [] : [row])) };
+}
+
 export function spotInvoicesForMonth(sheets: InvoiceSheet[], postingMonth: string): SpotInvoice[] {
   return sheets.flatMap((sheet) => sheet.spotInvoices ?? []).filter((spot) => spot.state === 'issued' && spot.postingMonth === postingMonth);
 }
@@ -11,8 +25,8 @@ export function visibleSpotInvoices(spots: SpotInvoice[], sourceMonthBySpotId: R
   return spots.filter((spot) => {
     if (spot.state === 'issued' || spot.state === 'reissuing') return spot.postingMonth === issueMonth;
     const originMonth = sourceMonthBySpotId[spot.id];
-    const garage = spot.rows.some((row) => Boolean(row.garageCertificateRecordId));
-    return garage
+    const carriedFromManagement = spot.rows.some((row) => Boolean(row.garageCertificateRecordId) || row.id.startsWith('security-card:manual:'));
+    return carriedFromManagement
       ? Boolean(originMonth && issueMonth >= originMonth && (!lastFinalizedMonth || issueMonth > lastFinalizedMonth))
       : originMonth === issueMonth;
   });

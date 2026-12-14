@@ -4,13 +4,14 @@ import { supabase } from './lib/supabase';
 import { ManagedSpecialBillingSettings } from './ManagedSpecialBillingSettings';
 import { emptyValues, loadSavedInvoiceSheet, recalcInvoices, saveInvoiceSheet, type InvoiceSheet, type InvoiceRow, type SpotInvoice } from './utils/invoiceSheet';
 import { defaultInvoiceSubject } from './utils/invoiceSubject';
+import { floorOrder } from './utils/tenantOrder';
 import './AdminOperationalRecordsPage.css';
 
 type Kind = 'garage' | 'card';
 type Row = Record<string, string | number | null> & { id: string };
-type Price = { building_name: string; issue_unit_price: number | null; cancellation_unit_price: number | null };
+type Price = { building_name: string; issue_unit_price: number | null; cancellation_unit_price: number | null; sk_issue_unit_price: number | null; sk_cancellation_unit_price: number | null };
 type GarageAsset = { asset_id: string; asset_code: string | number | null; asset_name: string; short_name: string | null };
-type GarageTenant = { tenant_id: string; tenant_name: string };
+type GarageTenant = { tenant_id: string; tenant_name: string; floors?: string };
 type GarageContract = { lease_contract_id: string; unit_id: string; tenant_id: string; parking_type_name: string; space_number: string; tenant_name: string; vehicle_information: string; fee: number };
 type GarageItem = { id: string; contractKey: string; vehicle_information: string };
 type GarageDraft = { issued_on: string; issued_on_text: string; asset_id: string; tenant_id: string; contact_name: string; phone_number: string; notes: string; items: GarageItem[] };
@@ -72,10 +73,9 @@ const garageFields = [
   ['phone_number', '電話番号', 'tel'], ['billing_amount', '請求金額（税抜）', 'text'], ['notes', '備考', 'text'],
 ] as const;
 const cardFields = [
-  ['building_name', 'ビル名', 'text'], ['ordered_on', '発注日', 'date'], ['tenant_name', 'テナント名', 'text'],
-  ['order_type', '発行・抹消', 'select'], ['quantity', '枚数', 'number'], ['vendor_invoice', 'カード会社よりの請求', 'text'],
-  ['tenant_billed_on', 'テナント様への請求日', 'date'], ['notes', '備考', 'text'],
-  ['vendor_payment', 'カード会社への支払', 'text'], ['receipt_created', '預り証作成', 'text'], ['receipt_collected', '預り証回収', 'text'],
+  ['ordered_on', '発注日', 'date'], ['building_name', 'ビル名', 'text'], ['tenant_name', 'テナント名', 'text'],
+  ['order_type', '区分', 'select'], ['quantity', '枚数', 'number'],
+  ['vendor_payment', 'カード会社への支払', 'text'], ['notes', '備考', 'text'],
 ] as const;
 const empty = (kind: Kind) => Object.fromEntries((kind === 'garage' ? garageFields : cardFields).map(([key]) => [key, ''])) as Record<string, string>;
 
@@ -85,6 +85,12 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   const fields = garage ? garageFields : cardFields;
   const [rows, setRows] = useState<Row[]>([]);
   const [prices, setPrices] = useState<Price[]>([]);
+  const [priceModalOpen, setPriceModalOpen] = useState(false);
+  const [priceDrafts, setPriceDrafts] = useState<Price[]>([]);
+  const [cardAssetId, setCardAssetId] = useState('');
+  const [cardTenantId, setCardTenantId] = useState('');
+  const [cardTenants, setCardTenants] = useState<GarageTenant[]>([]);
+  const [issuedCardDates, setIssuedCardDates] = useState<Record<string, string>>({});
   const [legacyParkingTypes, setLegacyParkingTypes] = useState<Record<string, string>>({});
   const [garageAssets, setGarageAssets] = useState<GarageAsset[]>([]);
   const [buildingSearch, setBuildingSearch] = useState('');
@@ -96,16 +102,25 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   const [garageContractsLoading, setGarageContractsLoading] = useState(false);
   const [garageDraft, setGarageDraft] = useState<GarageDraft | null>(null);
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [cardOrderedOnText, setCardOrderedOnText] = useState('');
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const load = async () => {
     if (!supabase) return;
+    const loadPrices = async () => {
+      const current = await supabase!.from('security_card_prices').select('building_name,issue_unit_price,cancellation_unit_price,sk_issue_unit_price,sk_cancellation_unit_price').order('building_name');
+      if (!current.error) return current;
+      if (current.error.code !== '42703') return current;
+      const legacy = await supabase!.from('security_card_prices').select('building_name,issue_unit_price,cancellation_unit_price').order('building_name');
+      return { ...legacy, data: (legacy.data ?? []).map((price) => ({ ...price, sk_issue_unit_price: null, sk_cancellation_unit_price: null })) };
+    };
     const [records, priceRows] = await Promise.all([
       supabase.from(table).select('*').order(garage ? 'created_at' : 'ordered_on', { ascending: false }).limit(500),
-      garage ? Promise.resolve({ data: [] as Price[], error: null }) : supabase.from('security_card_prices').select('building_name,issue_unit_price,cancellation_unit_price').order('building_name'),
+      garage ? Promise.resolve({ data: [] as Price[], error: null }) : loadPrices(),
     ]);
     if (records.error || priceRows.error) setError(records.error?.message ?? priceRows.error?.message ?? '読み込みに失敗しました。');
-    else { setRows((garage ? [...(records.data ?? [])].reverse() : records.data ?? []) as Row[]); setPrices((priceRows.data ?? []) as Price[]); setError(''); }
+    else { setRows((garage ? [...(records.data ?? [])].reverse() : (records.data ?? []).map((row) => ({ ...row, order_type: row.order_type === '発行' ? '発行（追加）' : row.order_type === '抹消' ? '発行（抹消）' : row.order_type }))) as Row[]); setPrices((priceRows.data ?? []) as Price[]); setError(''); }
     if (garage && !records.error) {
       const assets = await supabase.from('asset_master').select('asset_id,asset_name,short_name');
       const buildingNames = new Set((records.data ?? []).map((record) => record.building_name));
@@ -130,12 +145,57 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   };
   useEffect(() => { void load(); }, [kind]);
   useEffect(() => {
-    if (!garage || !supabase) return;
-    void supabase.from('asset_master').select('asset_id,asset_code,asset_name,short_name').eq('is_parking_ledger_visible', true).order('asset_code').then(({ data, error: loadError }) => {
+    if (garage || !supabase || !garageAssets.length || !rows.length) return;
+    let active = true;
+    const groups = new Map<string, { assetId: string; year: number; month: number }>();
+    for (const row of rows) {
+      const asset = garageAssets.find((item) => item.short_name === row.building_name || item.asset_name === row.building_name);
+      const date = String(row.ordered_on ?? '');
+      if (asset && /^\d{4}-\d{2}/.test(date)) groups.set(`${asset.asset_id}:${date.slice(0, 7)}`, { assetId: asset.asset_id, year: Number(date.slice(0, 4)), month: Number(date.slice(5, 7)) });
+    }
+    void Promise.all([...groups.values()].map(async (group) => (await loadSavedInvoiceSheet(supabase!, group.assetId, group.year, group.month))?.sheet)).then((sheets) => {
+      if (!active) return;
+      const dates: Record<string, string> = {};
+      for (const sheet of sheets) for (const spot of sheet?.spotInvoices ?? []) if (spot.state === 'issued' && spot.issuedAt) dates[spot.id] = spot.issuedAt.slice(0, 10);
+      setIssuedCardDates(dates);
+    });
+    return () => { active = false; };
+  }, [garage, rows, garageAssets]);
+  useEffect(() => {
+    if (!supabase) return;
+    const query = supabase.from('asset_master').select('asset_id,asset_code,asset_name,short_name').order('asset_code');
+    void query.eq(garage ? 'is_parking_ledger_visible' : 'is_tenant_billing_enabled', true).then(({ data, error: loadError }) => {
       if (loadError) setError(`ビルを読み込めませんでした: ${loadError.message}`);
       else setGarageAssets((data ?? []) as GarageAsset[]);
     });
   }, [garage]);
+  useEffect(() => {
+    if (garage || !cardAssetId || !supabase) { setCardTenants([]); return; }
+    let active = true;
+    void Promise.all([
+      supabase.from('billing_code').select('tenant_id,tenant:tenant_master(tenant_name)').eq('property_id', cardAssetId).eq('is_active', true),
+      supabase.from('lease_contract_unit').select('unit:unit_master!inner(property_id,floor_label),contract:lease_contract(tenant_id)').eq('unit.property_id', cardAssetId),
+    ]).then(([{ data, error: loadError }, { data: contractUnits, error: floorError }]) => {
+      if (!active) return;
+      if (loadError || floorError) { setError(`テナントを読み込めませんでした: ${(loadError ?? floorError)?.message}`); return; }
+      const floors = new Map<string, Set<string>>();
+      for (const link of contractUnits ?? []) {
+        const contract = Array.isArray(link.contract) ? link.contract[0] : link.contract;
+        const unit = Array.isArray(link.unit) ? link.unit[0] : link.unit;
+        if (!contract?.tenant_id || !unit?.floor_label) continue;
+        if (!floors.has(contract.tenant_id)) floors.set(contract.tenant_id, new Set());
+        floors.get(contract.tenant_id)!.add(unit.floor_label);
+      }
+      const tenants = new Map<string, GarageTenant>();
+      for (const code of data ?? []) {
+        const tenant = Array.isArray(code.tenant) ? code.tenant[0] : code.tenant;
+        if (tenant?.tenant_name) tenants.set(code.tenant_id, { tenant_id: code.tenant_id, tenant_name: tenant.tenant_name, floors: [...(floors.get(code.tenant_id) ?? [])].sort((a, b) => floorOrder(a) - floorOrder(b) || a.localeCompare(b, 'ja')).join('・') });
+      }
+      setCardTenants([...tenants.values()].sort((left, right) => floorOrder(left.floors?.split('・')[0] ?? '') - floorOrder(right.floors?.split('・')[0] ?? '') || left.tenant_name.localeCompare(right.tenant_name, 'ja')));
+      if (editingCardId && draft?.tenant_name) setCardTenantId([...tenants.values()].find((tenant) => tenant.tenant_name === draft.tenant_name)?.tenant_id ?? '');
+    });
+    return () => { active = false; };
+  }, [garage, cardAssetId]);
   useEffect(() => {
     if (!garageDraft?.asset_id || !supabase) {
       setGarageTenants([]); setGarageTenantsLoading(false);
@@ -191,15 +251,19 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     return () => { cancelled = true; };
   }, [garageDraft?.asset_id]);
   const selectedPrice = prices.find((price) => price.building_name === draft?.building_name);
-  const unitPrice = draft?.order_type === '発行' ? selectedPrice?.issue_unit_price : null;
-  const total = unitPrice == null || !draft?.quantity ? null : Number(draft.quantity) * unitPrice;
+  const originalCard = editingCardId ? rows.find((row) => row.id === editingCardId) : null;
+  const cardBillingChanged = !originalCard || !draft || ['ordered_on', 'building_name', 'tenant_name', 'order_type', 'quantity'].some((key) => String(originalCard[key] ?? '') !== draft[key]);
+  const cardNoteChanged = Boolean(originalCard && draft && String(originalCard.notes ?? '') !== draft.notes);
+  const configuredUnitPrice = draft?.order_type === '発行（新規）' ? 0 : draft?.order_type === '発行（追加）' || draft?.order_type === '発行' ? selectedPrice?.issue_unit_price : selectedPrice?.cancellation_unit_price;
+  const unitPrice = !cardBillingChanged && originalCard ? originalCard.unit_price_at_order == null ? null : Number(originalCard.unit_price_at_order) : configuredUnitPrice;
+  const total = !cardBillingChanged && originalCard ? originalCard.tenant_billing_amount == null ? null : Number(originalCard.tenant_billing_amount) : draft?.order_type === '発行（新規）' ? 0 : unitPrice == null || !draft?.quantity ? null : Number(draft.quantity) * unitPrice;
   const garageTotal = garageDraft?.items.reduce((sum, item) => {
     const contract = garageContracts.find((candidate) => contractKey(candidate) === item.contractKey);
     return sum + (contract?.fee ?? 0);
   }, 0) ?? 0;
   const selectedTenantContracts = garageContracts.filter((contract) => contract.tenant_id === garageDraft?.tenant_id);
   const filteredGarageAssets = garageAssets.filter((asset) => {
-    const selectedAsset = garageAssets.find((candidate) => candidate.asset_id === garageDraft?.asset_id);
+    const selectedAsset = garageAssets.find((candidate) => candidate.asset_id === (garage ? garageDraft?.asset_id : cardAssetId));
     const query = selectedAsset && buildingSearch === garageAssetLabel(selectedAsset) ? '' : buildingSearch.trim().toLocaleLowerCase();
     return !query || [asset.asset_code, asset.asset_name, asset.short_name, garageAssetLabel(asset)].some((value) => String(value ?? '').toLocaleLowerCase().includes(query));
   });
@@ -207,6 +271,49 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     setGarageDraft((current) => current && ({ ...current, asset_id: asset.asset_id, tenant_id: '', items: [emptyGarageItem()] }));
     setBuildingSearch(garageAssetLabel(asset));
     setBuildingOptionsOpen(false);
+  };
+  const chooseCardAsset = (asset: GarageAsset) => {
+    const name = prices.find((price) => price.building_name === asset.short_name || price.building_name === asset.asset_name)?.building_name ?? asset.short_name ?? asset.asset_name;
+    setCardAssetId(asset.asset_id);
+    setCardTenantId('');
+    setDraft((current) => current && ({ ...current, building_name: name, tenant_name: '' }));
+    setBuildingSearch(garageAssetLabel(asset));
+    setBuildingOptionsOpen(false);
+  };
+  const openCardEdit = (row: Row) => {
+    const asset = garageAssets.find((item) => item.short_name === row.building_name || item.asset_name === row.building_name);
+    setEditingCardId(row.id);
+    setCardAssetId(asset?.asset_id ?? '');
+    setCardTenantId('');
+    setBuildingSearch(asset ? garageAssetLabel(asset) : String(row.building_name ?? ''));
+    setCardOrderedOnText(dateText(String(row.ordered_on ?? '')));
+    setBuildingOptionsOpen(false);
+    setDraft(Object.fromEntries(cardFields.map(([key]) => [key, String(row[key] ?? '')])));
+    setError('');
+  };
+  const closeCardDraft = () => { setDraft(null); setEditingCardId(null); setCardAssetId(''); setCardTenantId(''); };
+  const openPriceModal = () => {
+    const byName = new Map(prices.map((price) => [price.building_name, price]));
+    for (const asset of garageAssets) {
+      if (byName.has(asset.short_name ?? '') || byName.has(asset.asset_name)) continue;
+      const name = asset.short_name || asset.asset_name;
+      byName.set(name, { building_name: name, issue_unit_price: null, cancellation_unit_price: null, sk_issue_unit_price: null, sk_cancellation_unit_price: null });
+    }
+    setPriceDrafts([...byName.values()].sort((left, right) => left.building_name.localeCompare(right.building_name, 'ja')));
+    setPriceModalOpen(true);
+  };
+  const savePrices = async () => {
+    if (!supabase) return;
+    setSaving(true); setError('');
+    const changed = priceDrafts.filter((price) => {
+      const saved = prices.find((item) => item.building_name === price.building_name);
+      return saved ? JSON.stringify(price) !== JSON.stringify(saved) : [price.issue_unit_price, price.cancellation_unit_price, price.sk_issue_unit_price, price.sk_cancellation_unit_price].some((value) => value !== null);
+    });
+    if (changed.length) {
+      const { error: saveError } = await supabase.from('security_card_prices').upsert(changed, { onConflict: 'building_name' });
+      if (saveError) { setError(saveError.message); setSaving(false); return; }
+    }
+    setSaving(false); setPriceModalOpen(false); await load();
   };
   const changeGarageDate = (value: string) => setGarageDraft((current) => {
     if (!current) return current;
@@ -299,19 +406,117 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase || !draft) return;
-    if (draft.order_type === '発行' && total == null) { setError('このビルの発行単価を登録してください。'); return; }
+    const client = supabase;
+    if (originalCard?.settlement_method === 'deposit' && cardBillingChanged) { setError('敷金精算済みの請求内容は変更できません。'); return; }
+    if (!draft.ordered_on) { setError('発注日を入力してください。'); return; }
+    if (cardBillingChanged && (!cardAssetId || !cardTenantId || !cardTenants.some((tenant) => tenant.tenant_id === cardTenantId))) { setError('ビルとテナントを選択してください。'); return; }
+    if (cardBillingChanged && draft.order_type !== '発行（新規）' && (total == null || unitPrice == null)) { setError('料金一覧でテナント請求の単価を設定してください。'); return; }
     setSaving(true); setError('');
-    const { error: saveError } = await supabase.from('security_card_orders').insert({ ...draft, ordered_on: draft.ordered_on || null, tenant_billed_on: draft.tenant_billed_on || null, quantity: Number(draft.quantity), tenant_billing_amount: total, unit_price_at_order: unitPrice ?? null, created_by: userId, person_in_charge: userName });
-    setSaving(false);
-    if (saveError) setError(saveError.message); else { setDraft(null); await load(); }
+    try {
+      const tenant = cardTenants.find((item) => item.tenant_id === cardTenantId);
+      const billable = draft.order_type !== '発行（新規）';
+      const orderDate = draft.ordered_on || localToday();
+      const year = Number(orderDate.slice(0, 4));
+      const month = Number(orderDate.slice(5, 7));
+      const orderId = editingCardId ?? crypto.randomUUID();
+      const sourceAsset = originalCard && garageAssets.find((asset) => asset.short_name === originalCard.building_name || asset.asset_name === originalCard.building_name);
+      const sourceDate = String(originalCard?.ordered_on ?? '');
+      const sourceYear = Number(sourceDate.slice(0, 4));
+      const sourceMonth = Number(sourceDate.slice(5, 7));
+      const sourceSheet = sourceAsset && sourceYear && sourceMonth ? (await loadSavedInvoiceSheet(supabase, sourceAsset.asset_id, sourceYear, sourceMonth))?.sheet : null;
+      const sourceSpot = sourceSheet?.spotInvoices?.find((spot) => spot.id === orderId);
+      if (sourceSpot && sourceSpot.state !== 'draft' && cardBillingChanged) throw new Error('請求済みの発注は請求内容を変更できません。請求書作成で再発行の編集を開始してください。');
+      if (sourceSpot && sourceSpot.rows.length > 1 && cardBillingChanged) throw new Error('請求明細を追加済みの発注は、請求書作成画面で明細を確認してから変更してください。');
+      const changes = new Map<string, { assetId: string; year: number; month: number; before: InvoiceSheet; after: InvoiceSheet }>();
+      const stageSheet = async (assetId: string, sheetYear: number, sheetMonth: number) => {
+        const key = `${assetId}:${sheetYear}-${sheetMonth}`;
+        let change = changes.get(key);
+        if (!change) {
+          const before = (await loadSavedInvoiceSheet(client, assetId, sheetYear, sheetMonth))?.sheet ?? blankSheet();
+          change = { assetId, year: sheetYear, month: sheetMonth, before, after: { ...before, spotInvoices: [...(before.spotInvoices ?? [])] } };
+          changes.set(key, change);
+        }
+        return change;
+      };
+      if (sourceSpot?.state === 'draft' && sourceAsset && sourceYear && sourceMonth && cardBillingChanged) {
+        const sourceChange = await stageSheet(sourceAsset.asset_id, sourceYear, sourceMonth);
+        sourceChange.after.spotInvoices = (sourceChange.after.spotInvoices ?? []).filter((spot) => spot.id !== orderId);
+      }
+      if (sourceSpot?.state === 'draft' && sourceAsset && sourceYear && sourceMonth && cardNoteChanged && !cardBillingChanged) {
+        const sourceChange = await stageSheet(sourceAsset.asset_id, sourceYear, sourceMonth);
+        sourceChange.after.spotInvoices = (sourceChange.after.spotInvoices ?? []).map((spot) => spot.id === orderId ? { ...spot, rows: recalcInvoices(spot.rows.map((row, index) => index === 0 ? { ...row, values: row.values.map((value, column) => column === 20 ? draft.notes : value) } : row)) } : spot);
+      }
+      if (billable && (!editingCardId || cardBillingChanged)) {
+        if (!tenant) throw new Error('テナントを選択してください。');
+        const [codeResult, settingResult] = await Promise.all([
+          supabase.from('billing_code').select('issue_code,invoice_display_name,recipient_name,is_primary').eq('property_id', cardAssetId).eq('tenant_id', tenant.tenant_id).eq('is_active', true).order('issue_code'),
+          supabase.from('managed_special_billing_setting').select('account_code,subaccount_code').eq('kind', 'security_card').single(),
+        ]);
+        if (codeResult.error || settingResult.error) throw codeResult.error ?? settingResult.error;
+        const recipient = (codeResult.data ?? []).find((code) => code.is_primary) ?? codeResult.data?.[0];
+        if (!recipient) throw new Error('テナントの請求先コードが見つかりません。');
+        const values = sourceSpot?.rows[0] ? [...sourceSpot.rows[0].values] : emptyValues();
+        values[0] = '1'; values[1] = recipient.issue_code; values[2] = recipient.invoice_display_name || recipient.recipient_name || tenant.tenant_name;
+        values[3] = defaultInvoiceSubject(draft.building_name, [{ floorLabel: null, unitType: null }]);
+        values[10] = `${dateText(orderDate)}発注分`;
+        values[11] = `セキュリティカード${draft.order_type === '発行（抹消）' ? '抹消' : '追加発行'}代`;
+        values[12] = draft.quantity; values[13] = '枚'; values[14] = displayMoney(unitPrice ?? null); values[15] = displayMoney(total ?? null);
+        values[18] = '課税'; values[20] = draft.notes;
+        const row: InvoiceRow = { id: `security-card:manual:${orderId}`, invoiceKey: orderId, values, chargeType: 'その他', tenantId: tenant.tenant_id, tenantName: tenant.tenant_name, floor: '', postingAccountCode: settingResult.data.account_code, postingSubaccountCode: settingResult.data.subaccount_code };
+        const spot: SpotInvoice = { id: orderId, postingMonth: sourceSpot?.postingMonth ?? '', createdAt: sourceSpot?.createdAt ?? new Date().toISOString(), state: 'draft', rows: recalcInvoices([row]) };
+        const target = await stageSheet(cardAssetId, year, month);
+        target.after.spotInvoices = [...(target.after.spotInvoices ?? []).filter((item) => item.id !== orderId), spot];
+      }
+      const payload = { ...draft, ordered_on: orderDate, quantity: Number(draft.quantity), tenant_billing_amount: total, unit_price_at_order: unitPrice };
+      const written: typeof changes extends Map<string, infer T> ? T[] : never = [];
+      try {
+        for (const change of changes.values()) { await saveInvoiceSheet(supabase, change.assetId, change.year, change.month, change.after); written.push(change); }
+        const result = editingCardId
+          ? await supabase.from('security_card_orders').update(payload).eq('id', editingCardId)
+          : await supabase.from('security_card_orders').insert({ ...payload, id: orderId, created_by: userId, person_in_charge: userName });
+        if (result.error) throw result.error;
+      } catch (saveError) {
+        for (const change of written.reverse()) await saveInvoiceSheet(supabase, change.assetId, change.year, change.month, change.before);
+        throw saveError;
+      }
+      closeCardDraft(); await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setSaving(false); }
+  };
+  const settleCardFromDeposit = async (row: Row) => {
+    if (!supabase || row.settlement_method === 'deposit') return;
+    if (!window.confirm(`${row.tenant_name}のカード発注を敷金で精算します。スポット発行から削除してよろしいですか？`)) return;
+    setSaving(true); setError('');
+    try {
+      const asset = garageAssets.find((item) => item.short_name === row.building_name || item.asset_name === row.building_name);
+      if (!asset) throw new Error('対象のビルが見つかりません。');
+      const orderedOn = String(row.ordered_on ?? '');
+      const year = Number(orderedOn.slice(0, 4));
+      const month = Number(orderedOn.slice(5, 7));
+      if (!year || !month) throw new Error('発注日を確認できません。');
+      const saved = await loadSavedInvoiceSheet(supabase, asset.asset_id, year, month);
+      const sheet = saved?.sheet;
+      const spot = sheet?.spotInvoices?.find((item) => item.id === row.id);
+      if (!spot) throw new Error('対応するスポット発行が見つかりません。請求書作成画面で現在の発行状態を確認してください。');
+      if (spot?.state === 'issued' || spot?.state === 'reissuing' || row.tenant_billed_on) throw new Error('請求書発行済みの発注は敷金精算に変更できません。');
+      if (spot && spot.rows.length > 1) throw new Error('請求明細が追加されています。スポット発行の内容を確認してください。');
+      if (sheet && spot) await saveInvoiceSheet(supabase, asset.asset_id, year, month, { ...sheet, spotInvoices: (sheet.spotInvoices ?? []).filter((item) => item.id !== row.id) });
+      const result = await supabase.from('security_card_orders').update({ settlement_method: 'deposit' }).eq('id', row.id);
+      if (result.error) {
+        if (sheet && spot) await saveInvoiceSheet(supabase, asset.asset_id, year, month, sheet);
+        throw result.error;
+      }
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setSaving(false); }
   };
   const displayedGarageGroups = garageGroups(rows);
   return <section className="admin-development-page operational-page">
-    <header className="admin-console-page-heading"><p className="section-kicker">DEVELOPMENT</p><h1>{garage ? '車庫証明発行管理' : 'セキュリティカード発注管理'}</h1>{!garage && <p>発注履歴と物件別の請求単価を管理します。</p>}</header>
+    <header className="admin-console-page-heading"><p className="section-kicker">DEVELOPMENT</p><h1>{garage ? '車庫証明発行管理' : 'セキュリティカード発注管理'}</h1>{!garage && <p>発注履歴とビル別のテナント請求・SK支払単価を管理します。</p>}</header>
     <ManagedSpecialBillingSettings kind={garage ? 'garage_certificate' : 'security_card'} />
-    <div className="operational-actions"><Link to="/admin/development">← 開発中の機能</Link><button type="button" onClick={() => { if (garage) { setBuildingSearch(''); setBuildingOptionsOpen(false); setBuildingActiveIndex(0); setGarageDraft(emptyGarageDraft()); } else setDraft(empty(kind)); setError(''); }}>＋ {garage ? '発行記録' : '発注履歴'}を追加</button></div>
+    <div className="operational-actions"><Link to="/admin/development">← 開発中の機能</Link><div className="operational-action-buttons">{!garage && <button type="button" onClick={openPriceModal}>料金一覧</button>}<button type="button" onClick={() => { setBuildingSearch(''); setBuildingOptionsOpen(false); setBuildingActiveIndex(0); if (garage) setGarageDraft(emptyGarageDraft()); else { setEditingCardId(null); setCardAssetId(''); setCardTenantId(''); setCardOrderedOnText(''); setDraft(empty(kind)); } setError(''); }}>＋ {garage ? '発行記録' : '発注履歴'}を追加</button></div></div>
     {error && <p className="operational-error" role="alert">{error}</p>}
-    {!garage && <details className="operational-prices"><summary>カード料金一覧（税抜）</summary><div className="operational-price-grid">{prices.map((price) => <div key={price.building_name}><strong>{price.building_name}</strong><span>発行 {price.issue_unit_price?.toLocaleString() ?? '未設定'} 円</span><span>抹消 {price.cancellation_unit_price?.toLocaleString() ?? '未設定'} 円</span></div>)}</div></details>}
+    {!garage && priceModalOpen && <div className="operational-backdrop" onMouseDown={() => !saving && setPriceModalOpen(false)}><section className="operational-modal operational-price-modal" role="dialog" aria-modal="true" aria-label="カード料金一覧" onMouseDown={(event) => event.stopPropagation()}><header><h2>カード料金一覧（税抜）</h2><button type="button" onClick={() => setPriceModalOpen(false)} aria-label="閉じる">×</button></header><div className="operational-price-table-wrap"><table><thead><tr><th>ビル</th><th>テナント請求 発行代</th><th>テナント請求 抹消代</th><th>SK支払 発行代</th><th>SK支払 抹消代</th></tr></thead><tbody>{priceDrafts.map((price, index) => <tr key={price.building_name}><th>{price.building_name}</th>{(['issue_unit_price', 'cancellation_unit_price', 'sk_issue_unit_price', 'sk_cancellation_unit_price'] as const).map((field) => <td key={field}><input type="number" min="0" step="1" aria-label={`${price.building_name} ${field}`} value={price[field] ?? ''} onChange={(event) => setPriceDrafts((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: event.target.value === '' ? null : Number(event.target.value) } : item))} /></td>)}</tr>)}</tbody></table></div>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="button" onClick={() => setPriceModalOpen(false)}>キャンセル</button><button type="button" disabled={saving} onClick={() => void savePrices()}>{saving ? '保存中…' : '保存する'}</button></footer></section></div>}
     <div className="operational-table-wrap">{garage ? <table><thead><tr>{['発行日', 'ビル名', 'テナント名', '先方担当者・電話番号', '枠番号', '車両情報', '請求金額（税抜）', '備考', '請求日', '担当者'].map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>
       {displayedGarageGroups.map((group) => {
         const first = group[0];
@@ -327,7 +532,7 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
           <td className="operational-money">{displayMoney(amount)}円</td><td>{first.notes}</td><td>{invoiceStatus}</td><td>{first.person_in_charge}</td>
         </tr>;
       })}
-    </tbody></table> : <table><thead><tr><th>担当者</th>{fields.map(([, label]) => <th key={label}>{label}</th>)}<th>テナント請求額（税抜）</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.person_in_charge}</td>{fields.map(([key]) => <td key={key}>{row[key] == null ? '' : String(row[key])}</td>)}<td>{row.tenant_billing_amount == null ? '—' : `¥${Number(row.tenant_billing_amount).toLocaleString()}`}</td></tr>)}</tbody></table>}{rows.length === 0 && !error && <p>登録済みの記録はありません。</p>}</div>
+    </tbody></table> : <table><thead><tr>{['発注日', 'ビル名', 'テナント名', '区分', '枚数', 'カード会社への支払', 'テナント請求額（税抜）', 'テナント様への請求日', '備考', '担当者', '精算'].map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.map((row) => <tr key={row.id} className="operational-card-edit-row" role="button" tabIndex={0} aria-label={`${row.tenant_name}のカード発注を編集`} onClick={() => openCardEdit(row)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openCardEdit(row); } }}><td>{dateText(String(row.ordered_on ?? ''))}</td><td>{row.building_name}</td><td>{row.tenant_name}</td><td>{row.order_type}</td><td>{row.quantity}</td><td>{row.vendor_payment}</td><td className="operational-money">{row.tenant_billing_amount == null ? '—' : `${displayMoney(row.tenant_billing_amount)}円`}</td><td>{row.settlement_method === 'deposit' ? '敷金精算' : dateText(issuedCardDates[row.id] ?? String(row.tenant_billed_on ?? ''))}</td><td>{row.notes}</td><td>{row.person_in_charge}</td><td><button type="button" disabled={saving || row.settlement_method === 'deposit' || Boolean(issuedCardDates[row.id] || row.tenant_billed_on) || row.order_type === '発行（新規）'} onClick={(event) => { event.stopPropagation(); void settleCardFromDeposit(row); }}>敷金精算する</button></td></tr>)}</tbody></table>}{rows.length === 0 && !error && <p>登録済みの記録はありません。</p>}</div>
     {garageDraft && <div className="operational-backdrop" onMouseDown={() => !saving && setGarageDraft(null)}><section className="operational-modal operational-garage-modal" role="dialog" aria-modal="true" aria-label="車庫証明の発行記録を追加" onMouseDown={(event) => event.stopPropagation()}><header><h2>車庫証明の発行記録を追加</h2><button type="button" onClick={() => setGarageDraft(null)} aria-label="閉じる">×</button></header><form onSubmit={(event) => void saveGarage(event)}>
       <div className="operational-form-grid">
         <label>発行日<div className="operational-date-entry"><input type="text" inputMode="numeric" placeholder="1106 / 261106 / 20261106" title="4桁は今年の月日、6桁は西暦下2桁の年月日、8桁は西暦4桁の年月日。スラッシュ区切りでも入力できます。" value={garageDraft.issued_on_text} required onChange={(event) => changeGarageDate(event.target.value)} onBlur={() => { if (garageDraft.issued_on) setGarageDraft((current) => current && ({ ...current, issued_on_text: dateText(current.issued_on) })); }} /><input type="date" aria-label="カレンダーから発行日を選択" value={garageDraft.issued_on} onChange={(event) => changeGarageDate(event.target.value)} /></div></label>
@@ -348,6 +553,6 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
       <div className="operational-form-grid"><label className="operational-garage-notes">備考<input value={garageDraft.notes} onChange={(event) => setGarageDraft({ ...garageDraft, notes: event.target.value })} /></label></div>
       <p>担当者: {userName}</p>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="submit" disabled={saving}>{saving ? '保存中…' : '追加する'}</button></footer>
     </form></section></div>}
-    {draft && !garage && <div className="operational-backdrop" onMouseDown={() => !saving && setDraft(null)}><section className="operational-modal" role="dialog" aria-modal="true" aria-label="カード発注履歴を追加" onMouseDown={(event) => event.stopPropagation()}><header><h2>カード発注履歴を追加</h2><button type="button" onClick={() => setDraft(null)} aria-label="閉じる">×</button></header><form onSubmit={(event) => void save(event)}><div className="operational-form-grid">{cardFields.map(([key, label, type]) => <label key={key}>{label}{type === "select" ? <select value={draft[key]} required onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="">選択してください</option><option>発行</option><option>抹消</option></select> : key === "building_name" ? <select value={draft[key]} required onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="">ビルを選択</option>{prices.map((price) => <option key={price.building_name}>{price.building_name}</option>)}</select> : <input type={type} value={draft[key]} min={type === "number" ? 1 : undefined} required={["ordered_on", "tenant_name", "quantity"].includes(key)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />}</label>)}</div><p>担当者: {userName}　テナント請求額（税抜）: {total == null ? "単価未設定" : `¥${total.toLocaleString()}`}</p>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="button" onClick={() => setDraft(null)}>キャンセル</button><button type="submit" disabled={saving}>{saving ? "保存中…" : "追加する"}</button></footer></form></section></div>}
+    {draft && !garage && <div className="operational-backdrop" onMouseDown={() => !saving && closeCardDraft()}><section className="operational-modal" role="dialog" aria-modal="true" aria-label={editingCardId ? "カード発注履歴を編集" : "カード発注履歴を追加"} onMouseDown={(event) => event.stopPropagation()}><header><h2>{editingCardId ? "カード発注履歴を編集" : "カード発注履歴を追加"}</h2><button type="button" onClick={closeCardDraft} aria-label="閉じる">×</button></header><form onSubmit={(event) => void save(event)}><div className="operational-form-grid">{cardFields.map(([key, label, type]) => key === 'ordered_on' ? <label key={key}>{label}<div className="operational-date-entry"><input type="text" inputMode="numeric" placeholder="1106 / 261106 / 20261106" value={cardOrderedOnText} required onChange={(event) => { setCardOrderedOnText(event.target.value); setDraft({ ...draft, ordered_on: parseIssuedDate(event.target.value) }); }} onBlur={() => { if (draft.ordered_on) setCardOrderedOnText(dateText(draft.ordered_on)); }} /><input type="date" aria-label="カレンダーから発注日を選択" value={draft.ordered_on} onChange={(event) => { setDraft({ ...draft, ordered_on: event.target.value }); setCardOrderedOnText(dateText(event.target.value)); }} /></div></label> : key === 'building_name' ? <div className="operational-building-field" key={key} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setBuildingOptionsOpen(false); }}><span>{label}</span><input type="search" role="combobox" aria-label="ビル名" aria-expanded={buildingOptionsOpen} placeholder="ビルコード・ビル名を入力" value={buildingSearch} onFocus={() => setBuildingOptionsOpen(true)} onChange={(event) => { setBuildingSearch(event.target.value); setBuildingOptionsOpen(true); setCardAssetId(''); setCardTenantId(''); setBuildingActiveIndex(0); setDraft((current) => current && ({ ...current, building_name: '', tenant_name: '' })); }} onKeyDown={(event) => { if (event.key === 'Escape') setBuildingOptionsOpen(false); else if (event.key === 'ArrowDown') { event.preventDefault(); setBuildingActiveIndex((index) => Math.min(index + 1, filteredGarageAssets.length - 1)); } else if (event.key === 'ArrowUp') { event.preventDefault(); setBuildingActiveIndex((index) => Math.max(index - 1, 0)); } else if (event.key === 'Enter' && filteredGarageAssets[buildingActiveIndex]) { event.preventDefault(); chooseCardAsset(filteredGarageAssets[buildingActiveIndex]); } }} />{buildingOptionsOpen && <div className="operational-building-options" role="listbox">{filteredGarageAssets.map((asset, index) => <button type="button" role="option" aria-selected={index === buildingActiveIndex} key={asset.asset_id} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseCardAsset(asset)}>{garageAssetLabel(asset)}</button>)}</div>}</div> : key === 'tenant_name' ? <label key={key}>{label}<select required value={cardTenantId} disabled={!cardAssetId} onChange={(event) => { setCardTenantId(event.target.value); setDraft({ ...draft, tenant_name: cardTenants.find((tenant) => tenant.tenant_id === event.target.value)?.tenant_name ?? '' }); }}><option value="">{cardAssetId ? 'テナントを選択してください' : 'ビルを選択してください'}</option>{cardTenants.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{[tenant.floors, tenant.tenant_name].filter(Boolean).join('　')}</option>)}</select></label> : <label key={key}>{label}{type === 'select' ? <select value={draft[key]} required onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}><option value="">選択してください</option><option>発行（新規）</option><option>発行（追加）</option><option>発行（抹消）</option></select> : <input type={type} value={draft[key]} min={type === 'number' ? 1 : undefined} required={['ordered_on', 'quantity'].includes(key)} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />}</label>)}</div><p>担当者: {userName}　テナント請求額（税抜）: {total == null ? "単価未設定" : `¥${total.toLocaleString()}`}</p>{error && <p className="operational-error" role="alert">{error}</p>}<footer><button type="submit" disabled={saving}>{saving ? "保存中…" : editingCardId ? "保存する" : "追加する"}</button></footer></form></section></div>}
   </section>;
 }

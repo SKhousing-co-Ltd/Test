@@ -4,16 +4,16 @@ import type { BillingPeriod } from './TenantBillingControls';
 import { resolveCrossAssetRows, statementRows, type InvoiceSheet, type StatementRow } from './utils/invoiceSheet';
 import { reconcilePayments, type CarryApproval, type PaymentObligation, type PaymentReceipt } from './utils/paymentReconciliation';
 import { allocateCrossAssetReceipts } from './utils/crossAssetPaymentAllocation';
-import { VendingFeeStatementPanel } from './VendingFeeStatementPanel';
+import { matchVendingPayments } from './utils/vendingPaymentMatch';
 
 type StoredPayment = PaymentReceipt & { source_row: number; voucher_number: string; description: string };
 type PaymentDisplay = Record<string, { unpaid: number; received: number; dates: string[] }>;
+export type SupplementalPayment = { id: string; company: string; amount: number | null; paymentDate: string | null };
 const yen = new Intl.NumberFormat('ja-JP');
 
-export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSheet, canEdit, onChange }: { propertyId: string; period: BillingPeriod; rows: StatementRow[]; invoiceSheet: InvoiceSheet | null; canEdit: boolean; onChange: (value: PaymentDisplay) => void }) {
+export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSheet, canEdit, onChange, onSupplementalChange }: { propertyId: string; period: BillingPeriod; rows: StatementRow[]; invoiceSheet: InvoiceSheet | null; canEdit: boolean; onChange: (value: PaymentDisplay) => void; onSupplementalChange: (value: SupplementalPayment[]) => void }) {
   const year = period.fiscalYear + (period.month <= 3 ? 1 : 0);
   const month = `${year}-${String(period.month).padStart(2, '0')}-01`;
-  const [assetCode, setAssetCode] = useState('');
   const [payments, setPayments] = useState<StoredPayment[]>([]);
   const [previousInvoices, setPreviousInvoices] = useState<PaymentObligation[]>([]);
   const [previousGuarantees, setPreviousGuarantees] = useState<Array<{ feeId: string; invoiceKey: string; code: string }>>([]);
@@ -26,6 +26,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
   const [notice, setNotice] = useState('');
   const syncedGuarantees = useRef(new Set<string>());
   const load = async () => {
+    onSupplementalChange([]);
     if (!supabase || !propertyId) return;
     const client = supabase;
     const loadJournalEntries = async () => {
@@ -37,16 +38,34 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
         if ((page.data ?? []).length < 1000) return result;
       }
     };
-    const [asset, entries, sheets, carries, existing] = await Promise.all([
-      supabase.from('asset_master').select('asset_code').eq('asset_id', propertyId).single(),
+    const [entries, sheets, carries, existing, vendingEntries, vendingMachines, vendingFees] = await Promise.all([
       loadJournalEntries(),
       supabase.from('tenant_invoice_sheet').select('billing_month,sheet').eq('asset_id', propertyId).lt('billing_month', month).order('billing_month'),
       supabase.from('tenant_payment_carry_application').select('tenant_code,billing_month,amount').eq('asset_id', propertyId).lte('billing_month', month),
       supabase.from('tenant_payment_import').select('file_name').eq('asset_id', propertyId).eq('journal_month', month).maybeSingle(),
+      supabase.from('vending_payment_journal_entry').select('source_row,payment_date,amount,description').eq('asset_id', propertyId).eq('journal_month', month),
+      supabase.from('vending_machine').select('vending_machine_id,company_name').eq('asset_id', propertyId),
+      supabase.from('vending_monthly_fee').select('vending_machine_id,expected_amount').eq('fee_month', month),
     ]);
-    const failure = asset.error || sheets.error || carries.error || existing.error;
+    const failure = sheets.error || carries.error || existing.error || vendingEntries.error || vendingMachines.error || vendingFees.error;
     if (failure) throw failure;
-    setAssetCode(String(asset.data?.asset_code ?? ''));
+    const vendingRows = vendingEntries.data ?? [];
+    const vendingSourceRows = new Set(vendingRows.map((entry) => entry.source_row));
+    const feeByMachine = new Map((vendingFees.data ?? []).map((fee) => [fee.vending_machine_id, Number(fee.expected_amount)]));
+    const vendingMatches = matchVendingPayments((vendingMachines.data ?? []).filter((machine) => feeByMachine.has(machine.vending_machine_id)).map((machine) => ({ vending_machine_id: machine.vending_machine_id, company_name: machine.company_name, expected_amount: feeByMachine.get(machine.vending_machine_id)! })), vendingRows);
+    const companyBySourceRow = new Map((vendingMachines.data ?? []).flatMap((machine) => {
+      const receipt = vendingMatches.get(machine.vending_machine_id)?.receipt;
+      return receipt ? [[receipt.source_row, machine.company_name] as const] : [];
+    }));
+    const billingCodes = new Set(rows.map((row) => row.code).filter(Boolean));
+    const extraTenantEntries = entries.filter((entry) => entry.asset_id === propertyId && entry.payment_date.slice(0, 7) === month.slice(0, 7) && !vendingSourceRows.has(entry.source_row) && (!entry.tenant_code || !billingCodes.has(entry.tenant_code)));
+    const extraTenantIds = new Set(extraTenantEntries.map((entry) => entry.id));
+    const matchedVendingRows = new Set(companyBySourceRow.keys());
+    onSupplementalChange([
+      ...vendingRows.map((entry) => ({ id: `vending:${entry.source_row}`, company: companyBySourceRow.get(entry.source_row) || entry.description || '自販機入金', amount: Number(entry.amount), paymentDate: entry.payment_date })),
+      ...(vendingMachines.data ?? []).filter((machine) => !matchedVendingRows.has(vendingMatches.get(machine.vending_machine_id)?.receipt?.source_row ?? -1)).map((machine) => ({ id: `vending-machine:${machine.vending_machine_id}`, company: machine.company_name, amount: null, paymentDate: null })),
+      ...extraTenantEntries.map((entry) => ({ id: entry.id, company: entry.description || entry.tenant_code || 'その他の入金', amount: Number(entry.amount), paymentDate: entry.payment_date })),
+    ].sort((left, right) => (left.paymentDate ?? '').localeCompare(right.paymentDate ?? '')));
     const allPayments = entries.map((entry) => ({ id: entry.id, assetId: entry.asset_id, source_row: entry.source_row, voucher_number: entry.voucher_number, paymentDate: entry.payment_date, tenantCode: entry.tenant_code, amount: Number(entry.amount), description: entry.description }));
     const crossSheets: Array<{ asset_id: string; billing_month: string; sheet: InvoiceSheet }> = [];
     for (let offset = 0; ; offset += 1000) {
@@ -90,7 +109,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
       }
       transferByMonth.set(`${record.asset_id}:${record.billing_month.slice(0, 7)}`, byCode);
     }
-    setPayments(allocateCrossAssetReceipts(allPayments, transferByMonth, propertyId));
+    setPayments(allocateCrossAssetReceipts(allPayments.filter((payment) => !extraTenantIds.has(payment.id) && !(payment.assetId === propertyId && payment.paymentDate.slice(0, 7) === month.slice(0, 7) && vendingSourceRows.has(payment.source_row))), transferByMonth, propertyId));
     const priorSpots = new Map<string, PaymentObligation>();
     const priorGuarantees: Array<{ feeId: string; invoiceKey: string; code: string }> = [];
     for (const record of sheets.data ?? []) for (const spot of (record.sheet as InvoiceSheet).spotInvoices ?? []) {
@@ -185,8 +204,6 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
   const knownCodes = new Set(obligations.map((row) => row.tenantCode));
   const unmatched = currentPayments.filter((payment) => !payment.tenantCode || !knownCodes.has(payment.tenantCode));
   return <section className="payment-reconciliation-panel">
-    <div className="payment-reconciliation-toolbar"><strong>仕訳日記帳の入金照合</strong><span>借方1120・貸方ビルコード {assetCode || '—'}</span><span>取込は「入金取込」または対応依頼から行います。</span></div>
-    <VendingFeeStatementPanel assetId={propertyId} billingMonth={month} journalImported={Boolean(importedFile)} />
     {importedFile && <p>取込済み：{importedFile}</p>}
     {error && <p role="alert" className="billing-statement-notice">{error}</p>}
     {'error' in calculation && <p role="alert" className="billing-statement-notice">{calculation.error}</p>}
@@ -196,6 +213,5 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
     {Object.entries(previousCredit).filter(([code, value]) => value > 0 && rows.some((row) => row.code === code)).map(([code, value]) => <div className="payment-carry-row" key={code}><span>{code}　前月までの過入金：{yen.format(value)}円</span><input type="number" min="1" max={value} value={carryDraft[code] ?? ''} placeholder="充当額" disabled={!canEdit || busy} onChange={(event) => setCarryDraft((current) => ({ ...current, [code]: event.target.value }))} /><button type="button" disabled={!canEdit || busy} onClick={() => void approveCarry(code)}>今月へ充当</button>{approvals.find((approval) => approval.tenantCode === code && approval.billingMonth === month) && <><span>充当済み：{yen.format(approvals.find((approval) => approval.tenantCode === code && approval.billingMonth === month)!.amount)}円</span><button type="button" disabled={!canEdit || busy} onClick={() => void cancelCarry(code)}>充当取消</button></>}</div>)}
     {unmatched.length > 0 && <details><summary>テナントに紐づかない入金（{unmatched.length}件・{yen.format(unmatched.reduce((sum, row) => sum + row.amount, 0))}円）</summary><ul>{unmatched.map((payment) => <li key={payment.id}>{payment.paymentDate}・{payment.tenantCode || 'コードなし'}・{yen.format(payment.amount)}円・{payment.description}</li>)}</ul></details>}
     {currentPayments.length > 0 && <details><summary>対象ビルの入金仕訳をすべて表示（{currentPayments.length}件）</summary><ul>{currentPayments.map((payment) => <li key={payment.id}>{payment.paymentDate}・コード {payment.tenantCode || 'なし'}・{yen.format(payment.amount)}円・{payment.description}</li>)}</ul></details>}
-    <p>当月入金：{currentPayments.length}件・{yen.format(currentPayments.reduce((sum, row) => sum + row.amount, 0))}円</p>
   </section>;
 }
