@@ -271,7 +271,7 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
   const loadApprovalCandidates = async () => {
     if (!supabase || !row.lease_contract_id) { setApprovalCandidates([]); return; }
     setApprovalLoading(true);
-    const { data, error } = await supabase.rpc('list_contract_approval_link_candidates', { p_lease_contract_id: row.lease_contract_id });
+    const { data, error } = await supabase.rpc('list_contract_approval_link_candidates_v3', { p_lease_contract_id: row.lease_contract_id });
     setApprovalLoading(false);
     if (error) { setMessage(`稟議候補を読み込めませんでした: ${error.message}`); return; }
     const candidates = (data ?? []) as ApprovalCandidate[];
