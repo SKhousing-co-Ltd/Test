@@ -229,9 +229,13 @@ export function ParkingPage({ canManage }: { canManage: boolean }) {
     return parkingTypes.filter((type) => usedTypeIds.has(type.parking_type_id));
   }, [parkingTypes, propertyFacilities]);
 
+  const parkingRows = useMemo(() => {
+    return rows.filter((row) => !/駐輪|自転車|バイク|bicycle|motorcycle/i.test(`${row.facility_name} ${row.parking_type_name ?? ''}`));
+  }, [rows]);
+
   const filteredRows = useMemo(() => {
     const normalized = query.normalize('NFKC').toLocaleLowerCase('ja-JP').trim();
-    return rows.filter((row) => {
+    return parkingRows.filter((row) => {
       const matchesFacility = facilityFilter === 'all' || row.parking_facility_id === facilityFilter;
       const matchesParkingType = parkingTypeFilter === 'all' || String(row.parking_type_id ?? '') === parkingTypeFilter;
       const matchesScope = scopeFilter === 'all'
@@ -244,7 +248,7 @@ export function ParkingPage({ canManage }: { canManage: boolean }) {
       return matchesFacility && matchesParkingType && matchesScope && matchesQuery;
     }).sort((left, right) => collator.compare(left.facility_name, right.facility_name)
       || collator.compare(left.space_number, right.space_number));
-  }, [facilityFilter, parkingTypeFilter, query, rows, scopeFilter]);
+  }, [facilityFilter, parkingTypeFilter, parkingRows, query, scopeFilter]);
 
   const summary = useMemo(() => ({
     total: filteredRows.length,
@@ -296,17 +300,17 @@ export function ParkingPage({ canManage }: { canManage: boolean }) {
       <div><span>使用不可</span><strong>{summary.unavailable}</strong></div>
     </div>
 
-    <section className="parking-panel" aria-label="駐輪場契約一覧">
-      <header><div><h3>バイク・自転車の契約</h3><p>{bicycleRows.length} 件</p></div></header>
+    <details className="parking-panel parking-collapsible" aria-label="駐輪場契約一覧">
+      <summary><header><div><h3>バイク・自転車の契約</h3><p>{bicycleRows.length} 件</p></div></header></summary>
       <div className="parking-table-wrap"><table className="parking-table"><thead><tr><th>区画</th><th>設備名</th><th>テナント</th><th>契約開始日</th><th>契約終了日</th><th>月額</th></tr></thead><tbody>
         {bicycleRows.map((row) => { const parkingRow = rows.find((entry) => entry.unit_id === row.unit_id && entry.lease_contract_id === row.lease_contract_id); return <tr key={row.unit_id}><td><strong>{row.unit_code}</strong></td><td>{row.unit_name || '駐輪場'}</td><td>{row.tenant_name || '—'}</td><td>{row.contract_start_date || '—'}</td><td>{row.contract_end_date || '継続中'}</td><td>{parkingRow?.parking_fee_effective_from ? `${Number(parkingRow.monthly_parking_fee).toLocaleString('ja-JP')} 円` : '未設定'}</td></tr>; })}
         {!loading && bicycleRows.length === 0 && <tr><td colSpan={6} className="parking-empty">基準日時点のバイク・自転車契約はありません。</td></tr>}
       </tbody></table></div>
-    </section>
+    </details>
 
     <div className="parking-layout">
       <div className="parking-panel">
-        <header><div><h3>{selectedProperty?.asset_name ?? '物件を選択'}</h3><p>{loading ? '読み込み中…' : `${filteredRows.length} / ${rows.length} 枠を表示`}</p></div></header>
+        <header><div><h3>{selectedProperty?.asset_name ?? '物件を選択'}</h3><p>{loading ? '読み込み中…' : `${filteredRows.length} / ${parkingRows.length} 枠を表示`}</p></div></header>
         <div className="parking-table-wrap"><table className="parking-table">
           <thead><tr><th>状態</th><th>枠番</th><th>内外</th><th>テナント</th><th>月額駐車料</th><th>暗証番号</th><th>車種</th><th>車両番号</th><th>車台番号</th><th>主契約</th></tr></thead>
           <tbody>
