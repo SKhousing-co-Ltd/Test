@@ -12,6 +12,35 @@ type UnitOption = {
   unit_name: string | null;
   floor_label: string | null;
   unit_type: string;
+  rentable_area_sqm: number | null;
+  parking_type?: string;
+  parking_facility_name?: string;
+  parking_space_number?: string;
+};
+const unitCollator = new Intl.Collator("ja-JP", { numeric: true, sensitivity: "base" });
+const floorOrder = (label: string | null) => {
+  const normalized = (label ?? "").normalize("NFKC").trim().toUpperCase();
+  const basement = normalized.match(/^B(\d+)/);
+  if (basement) return -Number(basement[1]);
+  const numeric = normalized.match(/-?\d+(?:\.\d+)?/);
+  if (numeric) return Number(numeric[0]);
+  if (normalized.includes("PH") || normalized.includes("屋上")) return 10000;
+  return 5000;
+};
+const unitTypesByContract: Record<string, string[]> = {
+  lease: ["office", "retail", "residential"],
+  ordinary_lease: ["office", "retail", "residential"],
+  fixed_term_lease: ["office", "retail", "residential"],
+  fixed_term_building_lease: ["office", "retail", "residential"],
+  parking: ["parking"], bicycle_parking: ["bicycle_parking"],
+  warehouse: ["warehouse", "storage"], signage: ["signage"],
+  antenna: ["antenna"], other: ["other", "equipment"],
+};
+const parkingFacilityDisplayType = (code: string, masterType?: string) => {
+  const normalized = code.normalize("NFKC").toUpperCase().replace(/[\s　_-]/g, "");
+  if (normalized.startsWith("MACHINE")) return "機械式駐車場";
+  if (normalized === "FLAT") return "平面駐車場";
+  return masterType || "駐車場";
 };
 type Contract = {
   lease_contract_id: string;
@@ -129,7 +158,7 @@ const contractUnitLabels = (units: Contract["contract_units"]) => {
   return remaining > 0 ? `${shown}、他${remaining}区画` : shown;
 };
 
-export function ContractAdminPage() {
+export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { selectedPropertyId?: string; onPropertyChange?: (id: string) => void } = {}) {
   const location = useLocation();
   const [properties, setProperties] = useState<Property[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
@@ -205,34 +234,64 @@ export function ContractAdminPage() {
     void supabase
       ?.from("asset_master")
       .select("asset_id, asset_name")
+      .eq("is_rent_roll_visible", true)
       .order("asset_code")
       .then(({ data }) => {
         const list = (data ?? []) as Property[];
         setProperties(list);
-        if (list[0])
+        if (list[0]) {
+          const initialPropertyId = selectedPropertyId !== undefined ? selectedPropertyId : list[0].asset_id;
           setDraft((d) => ({
             ...d,
-            property_id: d.property_id || list[0].asset_id,
+            property_id: d.property_id || initialPropertyId,
           }));
+        }
       });
   }, []);
+  useEffect(() => {
+    if (selectedPropertyId !== undefined && selectedPropertyId !== draft.property_id) {
+      setSelectedId("");
+      setDraft({ ...initial, property_id: selectedPropertyId });
+    }
+  }, [selectedPropertyId]);
   useEffect(() => {
     void loadContracts(draft.property_id);
     setSelectedId("");
   }, [draft.property_id]);
   useEffect(() => {
-    if (!supabase || !draft.property_id) {
+    const client = supabase;
+    if (!client || !draft.property_id) {
       setUnits([]);
       return;
     }
-    void supabase
+    void client
       .from("unit_master")
-      .select("unit_id, property_id, unit_code, unit_name, floor_label, unit_type")
+      .select("unit_id, property_id, unit_code, unit_name, floor_label, unit_type, rentable_area_sqm")
       .eq("property_id", draft.property_id)
       .order("unit_code")
-      .then(({ data, error: unitsError }) => {
+      .then(async ({ data, error: unitsError }) => {
         if (unitsError) setError(unitsError.message);
-        else setUnits((data ?? []) as UnitOption[]);
+        else {
+          const options = (data ?? []) as UnitOption[];
+          const parkingIds = options.filter((unit) => unit.unit_type === "parking").map((unit) => unit.unit_id);
+          if (parkingIds.length) {
+            const facilities = await client.from("parking_space_master")
+              .select("unit_id, space_number, facility:parking_facility_master(facility_code, facility_name, parking_type:parking_type_master(parking_type_name))")
+              .in("unit_id", parkingIds);
+            if (facilities.error) setError(facilities.error.message);
+            else for (const entry of facilities.data ?? []) {
+              const option = options.find((unit) => unit.unit_id === entry.unit_id);
+              const facility = one(entry.facility) as { facility_code: string; facility_name: string; parking_type: { parking_type_name: string } | { parking_type_name: string }[] | null } | null;
+              const parkingType = one(facility?.parking_type) as { parking_type_name: string } | null;
+              if (option && facility) {
+                option.parking_type = parkingFacilityDisplayType(facility.facility_code, parkingType?.parking_type_name);
+                option.parking_facility_name = facility.facility_name;
+                option.parking_space_number = entry.space_number;
+              }
+            }
+          }
+          setUnits(options);
+        }
       });
   }, [draft.property_id]);
   useEffect(() => {
@@ -382,6 +441,7 @@ export function ContractAdminPage() {
             onChange={(e) => {
               setSelectedId("");
               setDraft({ ...initial, property_id: e.target.value });
+              onPropertyChange?.(e.target.value);
             }}
           >
             <option value="">選択してください</option>
@@ -484,7 +544,7 @@ export function ContractAdminPage() {
             契約種別
             <select
               value={draft.contract_type}
-              onChange={(e) => update("contract_type", e.target.value)}
+              onChange={(e) => setDraft((current) => selectedId ? { ...current, contract_type: e.target.value } : { ...current, contract_type: e.target.value, unit_id: "", unit_code: "", unit_name: "", unit_type: "other" })}
             >
               <option value="lease">賃貸借</option>
               <option value="signage">看板</option>
@@ -549,11 +609,19 @@ export function ContractAdminPage() {
               }}
             >
               <option value="">区画を選択してください</option>
-              {units.map((unit) => (
+              {units.filter((unit) => selectedId && unit.unit_id === draft.unit_id || !selectedId && (unitTypesByContract[draft.contract_type] ?? unitTypesByContract.other).includes(unit.unit_type))
+                .sort((a, b) => a.unit_type === "parking" && b.unit_type === "parking"
+                  ? unitCollator.compare(a.parking_type ?? "駐車場", b.parking_type ?? "駐車場")
+                    || unitCollator.compare(a.parking_facility_name ?? "", b.parking_facility_name ?? "")
+                    || unitCollator.compare(a.parking_space_number ?? a.unit_code, b.parking_space_number ?? b.unit_code)
+                  : floorOrder(a.floor_label) - floorOrder(b.floor_label) || unitCollator.compare(a.floor_label ?? "", b.floor_label ?? "") || unitCollator.compare(a.unit_name || a.unit_code, b.unit_name || b.unit_code) || unitCollator.compare(a.unit_code, b.unit_code))
+                .map((unit) => (
                 <option key={unit.unit_id} value={unit.unit_id}>
-                  {[unit.floor_label, unit.unit_name || unit.unit_code]
+                  {unit.unit_type === "parking"
+                    ? `${unit.parking_type ?? "駐車場"}${unit.parking_facility_name ? ` / ${unit.parking_facility_name}` : ""} / 枠${unit.parking_space_number ?? unit.unit_name ?? unit.unit_code}（${unit.unit_code}）`
+                    : `${[unit.floor_label, unit.unit_name || unit.unit_code]
                     .filter(Boolean)
-                    .join(" ")}（{unit.unit_code}）
+                    .join(" ")}（${unit.unit_code}）${unit.rentable_area_sqm != null && ["office", "retail", "residential"].includes(unit.unit_type) ? ` / ${(unit.rentable_area_sqm / 3.305785).toLocaleString("ja-JP", { maximumFractionDigits: 2 })}坪` : ""}`}
                 </option>
               ))}
               {!selectedId && <option value="__new__">＋ 新しい区画・設備番号を登録</option>}

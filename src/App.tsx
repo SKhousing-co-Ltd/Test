@@ -21,6 +21,7 @@ import { DepositManagementPage } from './DepositManagementPage';
 import { GuaranteeFeeManagementPage } from './GuaranteeFeeManagementPage';
 import { UserFeedbackWidget } from './UserFeedbackWidget';
 import { RouteLoadingFallback } from './RouteLoadingFallback';
+import './change-request-contract-sidecar.css';
 
 const FinancialPage = lazy(() => import('./FinancialPage').then((module) => ({ default: module.FinancialPage })));
 const RentRollPage = lazy(() => import('./RentRollPage').then((module) => ({ default: module.RentRollPage })));
@@ -198,7 +199,7 @@ function App() {
             <Route path="/billing-codes" element={<TenantBillingPage canEdit canManageSettings={profile?.role === 'admin'} />} />
             <Route path="/parking" element={<ParkingPage canManage />} />
             <Route path="/change-requests" element={<ChangeRequestWorkbenchPage role={profile?.role ?? 'user'} />} />
-            <Route path="/change-requests-preview" element={<ChangeRequestWorkbenchPreviewPage role={profile?.role ?? 'user'} />} />
+            <Route path="/change-requests-preview" element={<ChangeRequestWithContractLedger role={profile?.role ?? 'user'} />} />
             <Route path="/guarantee-fees" element={<GuaranteeFeeManagementPage />} />
             <Route path="/appsuite-sync" element={<AppsuiteSyncPage isAdmin={profile?.role === 'admin'} />} />
             <Route path="/approval-inventory" element={<ApprovalInventoryPage />} />
@@ -274,6 +275,15 @@ function AdminOnly({ role, children }: { role: AccountRole; children: ReactNode 
 
 function AdminContractPage({ role }: { role: AccountRole }) {
   return role === 'admin' ? <ContractAdminPage /> : <Navigate to="/dashboard" replace />;
+}
+
+function ChangeRequestWithContractLedger({ role }: { role: AccountRole }) {
+  const [showLedger, setShowLedger] = useState(true);
+  const [selectedPropertyId, setSelectedPropertyId] = useState('');
+  return <section className={showLedger && role === 'admin' ? 'change-request-contract-sidecar' : 'change-request-contract-sidecar single'}>
+    {role === 'admin' && <div className="change-request-contract-sidecar-controls"><button type="button" className="secondary-button" onClick={() => setShowLedger((current) => !current)}>{showLedger ? '契約台帳を隠す' : '契約台帳を表示'}</button></div>}
+    <div className="change-request-contract-sidecar-grid"><div className="change-request-contract-sidecar-requests"><ChangeRequestWorkbenchPreviewPage role={role} selectedPropertyId={role === 'admin' ? selectedPropertyId : undefined} onPropertyChange={role === 'admin' ? setSelectedPropertyId : undefined} /></div>{role === 'admin' && showLedger && <aside className="change-request-contract-sidecar-ledger" aria-label="契約台帳管理"><ContractAdminPage selectedPropertyId={selectedPropertyId} onPropertyChange={setSelectedPropertyId} /></aside>}</div>
+  </section>;
 }
 
 function AuthPage({ adminAccessDenied = false }: { adminAccessDenied?: boolean }) {

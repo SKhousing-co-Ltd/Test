@@ -1,0 +1,14 @@
+.page-content:has(.change-request-contract-sidecar) { max-width: 1900px; }
+.change-request-contract-sidecar { width: 100%; min-width: 0; }
+.change-request-contract-sidecar-controls { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+.change-request-contract-sidecar-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.change-request-contract-sidecar.single .change-request-contract-sidecar-grid { grid-template-columns: minmax(0, 1fr); }
+.change-request-contract-sidecar-requests,.change-request-contract-sidecar-ledger { min-width: 0; }
+.change-request-contract-sidecar-requests .cr-preview-page { max-width: none; padding-left: 0; padding-right: 0; }
+.change-request-contract-sidecar-ledger { max-height: calc(100vh - 110px); overflow: auto; padding: 14px; border: 1px solid #dce4ed; border-radius: 12px; background: #f7f9fc; }
+.change-request-contract-sidecar-ledger .contract-admin-page { max-width: none; }
+.cr-preview-property-filter { display: grid; gap: 5px; margin-left: auto; color: #63748b; font-size: 12px; }
+.cr-preview-property-filter select { min-width: 170px; max-width: 260px; height: 38px; border: 1px solid #c8d4e2; border-radius: 7px; background: white; color: #172b4d; }
+.change-request-contract-sidecar .cr-preview-search { margin-left: 0; }
+@media (max-width: 1100px) { .change-request-contract-sidecar-grid { grid-template-columns: minmax(0, 1fr); } .change-request-contract-sidecar-ledger { max-height: none; } }
+@media (max-width: 620px) { .cr-preview-property-filter { margin-left: 0; } .cr-preview-property-filter select { width: 100%; max-width: none; } }
