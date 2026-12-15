@@ -432,6 +432,23 @@ a {
     padding-right: 8px;
     padding-left: 8px;
     overflow-x: hidden;
+    scrollbar-width: none;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within)::-webkit-scrollbar {
+    display: none;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-pin {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    align-self: center;
+    flex-shrink: 0;
+    width: 34px;
+    height: 34px;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-pin span {
+    opacity: 1;
+    transform: none;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .nav-item {
     justify-content: center;
@@ -445,9 +462,7 @@ a {
     font-size: 17px;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .brand {
-    justify-content: center;
-    padding: 0;
-    font-size: 0;
+    display: none;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .workspace-label {
     height: 8px;
