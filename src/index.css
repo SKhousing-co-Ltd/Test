@@ -421,6 +421,60 @@ a {
 .sidebar-unpinned .portal-main {
   width: 100%;
 }
+@media (min-width: 761px) {
+  .sidebar-unpinned .sidebar {
+    width: 238px;
+    transform: none;
+    transition: width 0.18s ease, padding 0.18s ease;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) {
+    width: 48px;
+    padding-right: 8px;
+    padding-left: 8px;
+    overflow-x: hidden;
+    scrollbar-width: none;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within)::-webkit-scrollbar {
+    display: none;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-pin {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    align-self: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-pin span {
+    opacity: 1;
+    transform: none;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .nav-item {
+    justify-content: center;
+    gap: 0;
+    padding-right: 0;
+    padding-left: 0;
+    font-size: 0;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .nav-item span {
+    flex: 0 0 auto;
+    font-size: 17px;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .brand {
+    visibility: hidden;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .workspace-label {
+    visibility: hidden;
+  }
+  .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-footer {
+    display: none;
+  }
+  .sidebar-unpinned .portal-main {
+    width: calc(100% - 64px);
+    margin-left: 64px;
+  }
+}
 .portal-main {
   min-width: 0;
   flex: 1;

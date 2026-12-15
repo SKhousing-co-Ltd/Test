@@ -280,9 +280,10 @@ function AdminContractPage({ role }: { role: AccountRole }) {
 function ChangeRequestWithContractLedger({ role }: { role: AccountRole }) {
   const [showLedger, setShowLedger] = useState(true);
   const [selectedPropertyId, setSelectedPropertyId] = useState('');
+  const [ledgerResetVersion, setLedgerResetVersion] = useState(0);
   return <section className={showLedger && role === 'admin' ? 'change-request-contract-sidecar' : 'change-request-contract-sidecar single'}>
     {role === 'admin' && <div className="change-request-contract-sidecar-controls"><button type="button" className="secondary-button" onClick={() => setShowLedger((current) => !current)}>{showLedger ? '契約台帳を隠す' : '契約台帳を表示'}</button></div>}
-    <div className="change-request-contract-sidecar-grid"><div className="change-request-contract-sidecar-requests"><ChangeRequestWorkbenchPreviewPage role={role} selectedPropertyId={role === 'admin' ? selectedPropertyId : undefined} onPropertyChange={role === 'admin' ? setSelectedPropertyId : undefined} /></div>{role === 'admin' && showLedger && <aside className="change-request-contract-sidecar-ledger" aria-label="契約台帳管理"><ContractAdminPage selectedPropertyId={selectedPropertyId} onPropertyChange={setSelectedPropertyId} /></aside>}</div>
+    <div className="change-request-contract-sidecar-grid"><div className="change-request-contract-sidecar-requests"><ChangeRequestWorkbenchPreviewPage role={role} selectedPropertyId={role === 'admin' ? selectedPropertyId : undefined} onPropertyChange={role === 'admin' ? setSelectedPropertyId : undefined} onContractApplied={() => setLedgerResetVersion((version) => version + 1)} /></div>{role === 'admin' && showLedger && <aside className="change-request-contract-sidecar-ledger" aria-label="契約台帳管理"><ContractAdminPage key={ledgerResetVersion} selectedPropertyId={selectedPropertyId} onPropertyChange={setSelectedPropertyId} /></aside>}</div>
   </section>;
 }
 
