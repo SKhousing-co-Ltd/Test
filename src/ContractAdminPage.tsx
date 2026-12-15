@@ -232,6 +232,7 @@ export function ContractAdminPage() {
     void supabase
       ?.from("asset_master")
       .select("asset_id, asset_name")
+      .eq("is_rent_roll_visible", true)
       .order("asset_code")
       .then(({ data }) => {
         const list = (data ?? []) as Property[];
