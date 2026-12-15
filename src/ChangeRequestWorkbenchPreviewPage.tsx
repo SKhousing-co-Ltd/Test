@@ -139,7 +139,7 @@ function ContractDropdown({ value, options, onChange, placeholder, disabled = fa
   </>;
 }
 
-export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, onPropertyChange }: { role: AccountRole; selectedPropertyId?: string; onPropertyChange?: (id: string) => void }) {
+export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, onPropertyChange, onContractApplied }: { role: AccountRole; selectedPropertyId?: string; onPropertyChange?: (id: string) => void; onContractApplied?: () => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const deepLinkContractId = searchParams.get('contract');
   const [requests, setRequests] = useState<RequestRow[]>([]);
@@ -417,7 +417,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, on
   const totalFreeRent = selectedUnits.reduce((sum, unit) => sum + currency(unitDrafts[unit.unit_id]?.rentDuringFree ?? ''), 0);
   const totalDeposit = selectedUnits.reduce((sum, unit) => sum + currency(unitDrafts[unit.unit_id]?.deposit ?? ''), 0);
   const setUnitDraft = (id: string, key: keyof UnitDraft, value: string) => setUnitDrafts((current) => ({ ...current, [id]: { ...{ unitId: id, rent: '', rentDuringFree: '', deposit: '', freeStart: '', freeEnd: '' }, ...current[id], [key]: value } }));
-  const clearSearchAfterContractApply = () => { setQuery(''); setTerminationSearch(''); };
+  const clearSearchAfterContractApply = () => { setQuery(''); setTerminationSearch(''); onContractApplied?.(); };
 
   const completeSavedRequest = async (requestId: string, savedVersion: number, status: string) => {
     if (!supabase) return false;

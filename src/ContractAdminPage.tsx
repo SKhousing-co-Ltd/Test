@@ -400,6 +400,13 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
     else {
       setMessage(selectedId ? "契約を更新しました。" : "契約を登録しました。");
       await loadContracts(draft.property_id);
+      setSelectedId("");
+      setDraft({ ...initial, property_id: draft.property_id });
+      setRentEffectiveFrom("");
+      setRentAmount("");
+      setCommonChargeAmount("");
+      setRentReason("");
+      setRentCancelDate("");
     }
     setBusy(false);
   };

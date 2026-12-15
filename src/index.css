@@ -443,8 +443,8 @@ a {
     z-index: 1;
     align-self: center;
     flex-shrink: 0;
-    width: 34px;
-    height: 34px;
+    width: 30px;
+    height: 30px;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-pin span {
     opacity: 1;
@@ -462,13 +462,10 @@ a {
     font-size: 17px;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .brand {
-    display: none;
+    visibility: hidden;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .workspace-label {
-    height: 8px;
-    margin: 10px 0 4px;
-    overflow: hidden;
-    font-size: 0;
+    visibility: hidden;
   }
   .sidebar-unpinned .sidebar:not(:hover):not(:focus-within) .sidebar-footer {
     display: none;
