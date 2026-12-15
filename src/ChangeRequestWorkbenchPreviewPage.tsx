@@ -139,7 +139,7 @@ function ContractDropdown({ value, options, onChange, placeholder, disabled = fa
   </>;
 }
 
-export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole }) {
+export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, onPropertyChange }: { role: AccountRole; selectedPropertyId?: string; onPropertyChange?: (id: string) => void }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const deepLinkContractId = searchParams.get('contract');
   const [requests, setRequests] = useState<RequestRow[]>([]);
@@ -153,7 +153,9 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
   const [category, setCategory] = useState<Category | 'all'>('all');
   const [source, setSource] = useState<'appsuite' | 'other'>('appsuite');
   const [query, setQuery] = useState('');
-  const [listPropertyId, setListPropertyId] = useState('');
+  const [localPropertyId, setLocalPropertyId] = useState('');
+  const listPropertyId = selectedPropertyId ?? localPropertyId;
+  const setListPropertyId = onPropertyChange ?? setLocalPropertyId;
   const [showCompleted, setShowCompleted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);

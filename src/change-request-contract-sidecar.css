@@ -1,6 +1,7 @@
+.page-content:has(.change-request-contract-sidecar) { max-width: 1900px; }
 .change-request-contract-sidecar { width: 100%; min-width: 0; }
 .change-request-contract-sidecar-controls { display: flex; justify-content: flex-end; margin-bottom: 10px; }
-.change-request-contract-sidecar-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.change-request-contract-sidecar-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .change-request-contract-sidecar.single .change-request-contract-sidecar-grid { grid-template-columns: minmax(0, 1fr); }
 .change-request-contract-sidecar-requests,.change-request-contract-sidecar-ledger { min-width: 0; }
 .change-request-contract-sidecar-requests .cr-preview-page { max-width: none; padding-left: 0; padding-right: 0; }

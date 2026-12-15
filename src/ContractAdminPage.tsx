@@ -158,7 +158,7 @@ const contractUnitLabels = (units: Contract["contract_units"]) => {
   return remaining > 0 ? `${shown}、他${remaining}区画` : shown;
 };
 
-export function ContractAdminPage() {
+export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { selectedPropertyId?: string; onPropertyChange?: (id: string) => void } = {}) {
   const location = useLocation();
   const [properties, setProperties] = useState<Property[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
@@ -239,13 +239,21 @@ export function ContractAdminPage() {
       .then(({ data }) => {
         const list = (data ?? []) as Property[];
         setProperties(list);
-        if (list[0])
+        if (list[0]) {
+          const initialPropertyId = selectedPropertyId !== undefined ? selectedPropertyId : list[0].asset_id;
           setDraft((d) => ({
             ...d,
-            property_id: d.property_id || list[0].asset_id,
+            property_id: d.property_id || initialPropertyId,
           }));
+        }
       });
   }, []);
+  useEffect(() => {
+    if (selectedPropertyId !== undefined && selectedPropertyId !== draft.property_id) {
+      setSelectedId("");
+      setDraft({ ...initial, property_id: selectedPropertyId });
+    }
+  }, [selectedPropertyId]);
   useEffect(() => {
     void loadContracts(draft.property_id);
     setSelectedId("");
@@ -433,6 +441,7 @@ export function ContractAdminPage() {
             onChange={(e) => {
               setSelectedId("");
               setDraft({ ...initial, property_id: e.target.value });
+              onPropertyChange?.(e.target.value);
             }}
           >
             <option value="">選択してください</option>
