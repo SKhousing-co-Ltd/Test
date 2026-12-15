@@ -153,6 +153,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
   const [category, setCategory] = useState<Category | 'all'>('all');
   const [source, setSource] = useState<'appsuite' | 'other'>('appsuite');
   const [query, setQuery] = useState('');
+  const [listPropertyId, setListPropertyId] = useState('');
   const [showCompleted, setShowCompleted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
@@ -289,12 +290,17 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
     const isAppsuite = request.source_type === 'desknets';
     if ((source === 'appsuite') !== isAppsuite) return false;
     if (category !== 'all' && categoryOf(request) !== category) return false;
+    if (listPropertyId) {
+      const selectedProperty = properties.find((property) => property.asset_id === listPropertyId);
+      const requestProperty = propertyOf(request) || propertyFromNrrRoom(request, units, properties);
+      if (!selectedProperty || requestProperty !== selectedProperty.asset_name) return false;
+    }
     const term = query.trim().toLocaleLowerCase('ja-JP');
     if (!term) return true;
     return [request.title, request.summary, request.source_record?.ringi_number, request.appsuite_code,
       propertyOf(request) || propertyFromNrrRoom(request, units, properties), tenantOf(request), ...Object.values(request.source_payload).map(displaySource)]
       .filter(Boolean).join(' ').toLocaleLowerCase('ja-JP').includes(term);
-  }), [requests, source, category, query, units, properties]);
+  }), [requests, source, category, query, listPropertyId, units, properties]);
   const changeValueIsAmount = CHANGE_AMOUNT_FIELDS.includes(changeField);
   const changeValueIsDate = CHANGE_DATE_FIELDS.includes(changeField);
   const changeValueIsNotes = changeField === 'notes';
@@ -488,7 +494,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role }: { role: AccountRole 
   return <div className="cr-preview-page">
     <header className="cr-preview-header"><div><span className="cr-preview-eyebrow">対応依頼</span><h1>対応依頼</h1><p>原文を確認し、依頼の種類に応じた内容を入力して処理します。</p></div><button className="cr-preview-refresh" onClick={() => void load()} disabled={loading}>更新</button></header>
     {(error || notice) && <div className="cr-preview-toast-stack" aria-live="polite">{error && <div className="cr-preview-toast error" role="alert"><span>{error}</span><button type="button" aria-label="閉じる" onClick={() => setError('')}>&times;</button></div>}{notice && <div className="cr-preview-toast success" role="status"><span>{notice}</span><button type="button" aria-label="閉じる" onClick={() => setNotice('')}>&times;</button></div>}</div>}
-    <section className="cr-preview-toolbar"><div className="cr-preview-source-tabs"><button className={source === 'appsuite' ? 'active' : ''} onClick={() => setSource('appsuite')}>AppSuite由来</button><button className={source === 'other' ? 'active' : ''} onClick={() => setSource('other')}>AppSuite以外</button></div><label className="cr-preview-search"><span>フリーワード</span><input value={query} onChange={(event) => { setQuery(event.target.value); setTerminationSearch(event.target.value); }} placeholder="稟議番号・物件名・契約者名" /></label></section>
+    <section className="cr-preview-toolbar"><div className="cr-preview-source-tabs"><button className={source === 'appsuite' ? 'active' : ''} onClick={() => setSource('appsuite')}>AppSuite由来</button><button className={source === 'other' ? 'active' : ''} onClick={() => setSource('other')}>AppSuite以外</button></div><label className="cr-preview-property-filter"><span>物件</span><select value={listPropertyId} onChange={(event) => setListPropertyId(event.target.value)}><option value="">すべての物件</option>{properties.filter((property) => property.is_rent_roll_visible).map((property) => <option key={property.asset_id} value={property.asset_id}>{property.asset_name}</option>)}</select></label><label className="cr-preview-search"><span>フリーワード</span><input value={query} onChange={(event) => { setQuery(event.target.value); setTerminationSearch(event.target.value); }} placeholder="稟議番号・物件名・契約者名" /></label></section>
     <nav className="cr-preview-category-tabs" aria-label="対応依頼の種類">{categoryButtons.map((item) => <button key={item} className={category === item ? 'active' : ''} onClick={() => setCategory(item)}>{item === 'all' ? 'すべて' : typeTitle[item]}</button>)}</nav>
     <main className="cr-preview-layout"><aside className="cr-preview-list-pane" style={listPaneHeight ? { height: `${listPaneHeight}px` } : undefined}><div className="cr-preview-list-head"><strong>依頼一覧</strong><div className="cr-preview-count-tabs" aria-label="完了状態"><button type="button" className={!showCompleted ? 'active' : ''} aria-pressed={!showCompleted} onClick={() => setShowCompleted(false)}><span>未完了</span><b>{requestCounts.active}</b></button><button type="button" className={showCompleted ? 'active' : ''} aria-pressed={showCompleted} onClick={() => setShowCompleted(true)}><span>完了</span><b>{requestCounts.completed}</b></button></div></div><div className="cr-preview-list">{loading ? <p className="cr-preview-empty">読み込み中…</p> : filtered.length === 0 ? <p className="cr-preview-empty">該当する依頼はありません。</p> : filtered.map((request) => <button key={request.change_request_id} className={`cr-preview-request ${selected?.change_request_id === request.change_request_id ? 'selected' : ''}`} onClick={() => setSelectedId(request.change_request_id)}><span className="cr-preview-card-top"><b>{typeTitle[categoryOf(request)]}</b><time>{new Date(request.updated_at).toLocaleDateString('ja-JP')}</time></span><strong>{request.title}</strong><span>{propertyOf(request) || propertyFromNrrRoom(request, units, properties) || '—'} ・ {tenantOf(request) || '—'}</span><small>{request.source_record?.ringi_number || '—'}　/　{request.contractLinked ? '契約紐づけ済み' : request.status === 'open' ? '要確認' : request.status === 'in_review' ? '確認中' : request.status === 'on_hold' ? '保留' : request.status === 'applied' ? '完了' : request.status === 'excluded' ? '対象外' : request.status}</small></button>)}</div></aside>
       <section className="cr-preview-detail" ref={detailPaneRef}>{!selected ? <p className="cr-preview-empty">左側から対応依頼を選択してください。</p> : <>

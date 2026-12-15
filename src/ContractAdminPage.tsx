@@ -14,6 +14,8 @@ type UnitOption = {
   unit_type: string;
   rentable_area_sqm: number | null;
   parking_type?: string;
+  parking_facility_name?: string;
+  parking_space_number?: string;
 };
 const unitCollator = new Intl.Collator("ja-JP", { numeric: true, sensitivity: "base" });
 const floorOrder = (label: string | null) => {
@@ -266,14 +268,18 @@ export function ContractAdminPage() {
           const parkingIds = options.filter((unit) => unit.unit_type === "parking").map((unit) => unit.unit_id);
           if (parkingIds.length) {
             const facilities = await client.from("parking_space_master")
-              .select("unit_id, facility:parking_facility_master(facility_code, parking_type:parking_type_master(parking_type_name))")
+              .select("unit_id, space_number, facility:parking_facility_master(facility_code, facility_name, parking_type:parking_type_master(parking_type_name))")
               .in("unit_id", parkingIds);
             if (facilities.error) setError(facilities.error.message);
             else for (const entry of facilities.data ?? []) {
               const option = options.find((unit) => unit.unit_id === entry.unit_id);
-              const facility = one(entry.facility) as { facility_code: string; parking_type: { parking_type_name: string } | { parking_type_name: string }[] | null } | null;
+              const facility = one(entry.facility) as { facility_code: string; facility_name: string; parking_type: { parking_type_name: string } | { parking_type_name: string }[] | null } | null;
               const parkingType = one(facility?.parking_type) as { parking_type_name: string } | null;
-              if (option && facility) option.parking_type = parkingFacilityDisplayType(facility.facility_code, parkingType?.parking_type_name);
+              if (option && facility) {
+                option.parking_type = parkingFacilityDisplayType(facility.facility_code, parkingType?.parking_type_name);
+                option.parking_facility_name = facility.facility_name;
+                option.parking_space_number = entry.space_number;
+              }
             }
           }
           setUnits(options);
@@ -595,12 +601,18 @@ export function ContractAdminPage() {
             >
               <option value="">区画を選択してください</option>
               {units.filter((unit) => selectedId && unit.unit_id === draft.unit_id || !selectedId && (unitTypesByContract[draft.contract_type] ?? unitTypesByContract.other).includes(unit.unit_type))
-                .sort((a, b) => floorOrder(a.floor_label) - floorOrder(b.floor_label) || unitCollator.compare(a.floor_label ?? "", b.floor_label ?? "") || unitCollator.compare(a.unit_name || a.unit_code, b.unit_name || b.unit_code) || unitCollator.compare(a.unit_code, b.unit_code))
+                .sort((a, b) => a.unit_type === "parking" && b.unit_type === "parking"
+                  ? unitCollator.compare(a.parking_type ?? "駐車場", b.parking_type ?? "駐車場")
+                    || unitCollator.compare(a.parking_facility_name ?? "", b.parking_facility_name ?? "")
+                    || unitCollator.compare(a.parking_space_number ?? a.unit_code, b.parking_space_number ?? b.unit_code)
+                  : floorOrder(a.floor_label) - floorOrder(b.floor_label) || unitCollator.compare(a.floor_label ?? "", b.floor_label ?? "") || unitCollator.compare(a.unit_name || a.unit_code, b.unit_name || b.unit_code) || unitCollator.compare(a.unit_code, b.unit_code))
                 .map((unit) => (
                 <option key={unit.unit_id} value={unit.unit_id}>
-                  {[unit.floor_label, unit.unit_name || unit.unit_code]
+                  {unit.unit_type === "parking"
+                    ? `${unit.parking_type ?? "駐車場"}${unit.parking_facility_name ? ` / ${unit.parking_facility_name}` : ""} / 枠${unit.parking_space_number ?? unit.unit_name ?? unit.unit_code}（${unit.unit_code}）`
+                    : `${[unit.floor_label, unit.unit_name || unit.unit_code]
                     .filter(Boolean)
-                    .join(" ")}（{unit.unit_code}）{unit.rentable_area_sqm != null && ["office", "retail", "residential"].includes(unit.unit_type) ? ` / ${(unit.rentable_area_sqm / 3.305785).toLocaleString("ja-JP", { maximumFractionDigits: 2 })}坪` : ""}{unit.unit_type === "parking" ? ` / ${unit.parking_type ?? "駐車場"}` : ""}
+                    .join(" ")}（${unit.unit_code}）${unit.rentable_area_sqm != null && ["office", "retail", "residential"].includes(unit.unit_type) ? ` / ${(unit.rentable_area_sqm / 3.305785).toLocaleString("ja-JP", { maximumFractionDigits: 2 })}坪` : ""}`}
                 </option>
               ))}
               {!selectedId && <option value="__new__">＋ 新しい区画・設備番号を登録</option>}
