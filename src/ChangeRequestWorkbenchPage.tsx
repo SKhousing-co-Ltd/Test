@@ -11,7 +11,7 @@ type ChangeRequestItem = { change_request_item_id: string; entity_type: string; 
 type ChangeRequestComment = { change_request_comment_id: string; body: string; created_at: string };
 type ChangeRequestActionLog = { change_request_action_log_id: string; action_type: string; previous_status: string | null; next_status: string | null; details: JsonObject; performed_by: string | null; created_at: string };
 type SourceRevision = { change_request_source_revision_id: string; previous_payload: JsonObject; next_payload: JsonObject; created_at: string; acknowledged_at: string | null };
-type AppSuiteRecordRef = { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; president_approval_status?: string | null };
+type AppSuiteRecordRef = { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; approval_status?: string | null; president_approval_status?: string | null };
 type ChangeRequest = {
   change_request_id: string; request_type: string; status: RequestStatus; source_type: string;
   title: string; summary: string | null; source_payload: JsonObject; proposed_payload: JsonObject;
@@ -99,7 +99,9 @@ const sourceValue = (payload: JsonObject, key: string) => {
 };
 const isEligibleAppsuiteRequest = (request: ChangeRequest) => {
   if (request.source_type !== 'desknets') return true;
-  return !!request.source_record?.ringi_number?.trim() && request.source_record.president_approval_status === '社長決裁済';
+  const approvalStatus = request.source_record?.approval_status ?? '';
+  return !!request.source_record?.ringi_number?.trim() && request.source_record.president_approval_status === '社長決裁済'
+    && !/(?:\u53d6\u6d88|\u53d6\u4e0b)/u.test(approvalStatus);
 };
 const formatAppsuiteSourceValue = (value: unknown): string => {
   if (value === null || value === undefined || value === '') return '';
@@ -926,7 +928,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         ...(activeUserId ? [activeUserId] : []),
       ].filter(Boolean))];
     }
-    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, source_appsuite_record_id, target_appsuite_record_id, lease_contract_id, row_version, updated_at, assigned_to, appsuite_code, classification_category, source_change_pending, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value, validation_status, validation_message, import_issue:rent_roll_import_issue(source_file_name, source_sheet_name, source_row_number)), comments:change_request_comment(change_request_comment_id, body, created_at), action_logs:change_request_action_log(change_request_action_log_id, action_type, previous_status, next_status, details, performed_by, created_at), source_revisions:change_request_source_revision(change_request_source_revision_id, previous_payload, next_payload, created_at, acknowledged_at)';
+    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, source_appsuite_record_id, target_appsuite_record_id, lease_contract_id, row_version, updated_at, assigned_to, appsuite_code, classification_category, source_change_pending, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value, validation_status, validation_message, import_issue:rent_roll_import_issue(source_file_name, source_sheet_name, source_row_number)), comments:change_request_comment(change_request_comment_id, body, created_at), action_logs:change_request_action_log(change_request_action_log_id, action_type, previous_status, next_status, details, performed_by, created_at), source_revisions:change_request_source_revision(change_request_source_revision_id, previous_payload, next_payload, created_at, acknowledged_at)';
     const loadStatusRows = (statuses: string[]) => fetchAllPages<ChangeRequest>((from, to) => {
       let query = client.from('change_request').select(selectFields).in('status', statuses);
       if (role === 'user') query = query.in('assigned_to', visibleAssigneeIds);
