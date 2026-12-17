@@ -12,7 +12,7 @@ type UnitTarget = { key: string; label: string; order: number; unitIds: string[]
 type Assignment = { asset_billing_line_item_id: string; lease_contract_unit_id: string | null; lease_contract_billing_unit_id: string | null; invoice_number: number | null };
 type UnitAssignment = { lease_contract_unit_id: string | null; lease_contract_billing_unit_id: string | null; invoice_number: number };
 type SplitMode = InvoiceSplitMode;
-type Setting = { billing_invoice_split_setting_id: string; billing_code_id: string; split_mode: SplitMode; split_count: number; assignments: Assignment[] | null; unitAssignments: UnitAssignment[] | null };
+type Setting = { billing_invoice_split_setting_id: string; billing_code_id: string; split_mode: SplitMode; split_count: number; other_invoice_number: number; assignments: Assignment[] | null; unitAssignments: UnitAssignment[] | null };
 const firstOf = <T,>(value: T | T[] | null) => Array.isArray(value) ? value[0] ?? null : value;
 const unitCollator = new Intl.Collator('ja-JP', { numeric: true, sensitivity: 'base' });
 const compareContractUnits = (left: ContractUnit, right: ContractUnit) => {
@@ -32,6 +32,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
   const [selectedCodeId, setSelectedCodeId] = useState('');
   const [mode, setMode] = useState<SplitMode>('unit');
   const [splitCount, setSplitCount] = useState(2);
+  const [otherInvoiceNumber, setOtherInvoiceNumber] = useState(1);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
@@ -45,7 +46,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
         supabase.from('billing_code').select('billing_code_id, tenant_id, issue_code, recipient_name, tenant:tenant_master(tenant_name)').eq('property_id', propertyId).eq('is_active', true).order('issue_code'),
         supabase.from('lease_contract_unit').select('lease_contract_unit_id, unit:unit_master!inner(unit_code, unit_name, floor_label, unit_type, property_id), contract:lease_contract!inner(tenant_id, contract_status)').eq('unit.property_id', propertyId).eq('contract.contract_status', 'active'),
         supabase.from('lease_contract_billing_unit').select('lease_contract_billing_unit_id, billing_unit_name, contract:lease_contract!inner(tenant_id, contract_status), members:lease_contract_billing_unit_member(lease_contract_unit_id, contractUnit:lease_contract_unit!inner(unit:unit_master!inner(property_id)))').eq('members.contractUnit.unit.property_id', propertyId).eq('contract.contract_status', 'active').order('sort_order'),
-        supabase.from('billing_invoice_split_setting').select('billing_invoice_split_setting_id, billing_code_id, split_mode, split_count, assignments:billing_invoice_split_assignment(asset_billing_line_item_id, lease_contract_unit_id, lease_contract_billing_unit_id, invoice_number), unitAssignments:billing_invoice_split_unit_assignment(lease_contract_unit_id, lease_contract_billing_unit_id, invoice_number)').eq('asset_id', propertyId),
+        supabase.from('billing_invoice_split_setting').select('billing_invoice_split_setting_id, billing_code_id, split_mode, split_count, other_invoice_number, assignments:billing_invoice_split_assignment(asset_billing_line_item_id, lease_contract_unit_id, lease_contract_billing_unit_id, invoice_number), unitAssignments:billing_invoice_split_unit_assignment(lease_contract_unit_id, lease_contract_billing_unit_id, invoice_number)').eq('asset_id', propertyId),
         loadSavedTenantOrder(supabase, propertyId),
       ]);
       if (codeResult.error || unitResult.error || billingUnitResult.error) setNotice(`請求書分割の候補を読み込めませんでした: ${codeResult.error?.message ?? unitResult.error?.message ?? billingUnitResult.error?.message}`);
@@ -87,7 +88,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
     ...(parkingUnitIds.length ? [{ key: 'parking', label: '駐車場（全台）', order: tenantUnits.length + 1, unitIds: parkingUnitIds }] : []),
   ].sort((left, right) => left.order - right.order);
   const chooseCode = (codeId: string) => {
-    const setting = settings.find((row) => row.billing_code_id === codeId); setSelectedCodeId(codeId); setMode(setting?.split_mode ?? 'unit'); setSplitCount(setting?.split_count ?? 2);
+    const setting = settings.find((row) => row.billing_code_id === codeId); setSelectedCodeId(codeId); setMode(setting?.split_mode ?? 'unit'); setSplitCount(setting?.split_count ?? 2); setOtherInvoiceNumber(setting?.other_invoice_number ?? 1);
     const selectedTenantId = activeCodes.find((code) => code.billing_code_id === codeId)?.tenant_id;
     const selectedParkingIds = new Set(contractUnits.filter((unit) => firstOf(unit.contract)?.tenant_id === selectedTenantId && firstOf(unit.unit)?.unit_type === 'parking').map((unit) => unit.lease_contract_unit_id));
     const savedUnitValues = (setting?.unitAssignments ?? [])
@@ -110,7 +111,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
       const { error } = await supabase.from('billing_invoice_split_setting').delete().eq('billing_invoice_split_setting_id', selectedSetting.billing_invoice_split_setting_id);
       if (error) { setNotice(`請求書分割設定を更新できませんでした: ${error.message}`); return; }
     }
-    const { data, error } = await supabase.from('billing_invoice_split_setting').insert({ asset_id: propertyId, billing_code_id: selectedCodeId, split_mode: mode, split_count: splitCount }).select('billing_invoice_split_setting_id, billing_code_id, split_mode, split_count').single();
+    const { data, error } = await supabase.from('billing_invoice_split_setting').insert({ asset_id: propertyId, billing_code_id: selectedCodeId, split_mode: mode, split_count: splitCount, other_invoice_number: mode === 'unit' ? 1 : otherInvoiceNumber }).select('billing_invoice_split_setting_id, billing_code_id, split_mode, split_count, other_invoice_number').single();
     if (error || !data) { setNotice(`請求書分割設定を保存できませんでした: ${error?.message ?? ''}`); return; }
     const lineRows = buildLineSplitAssignmentRows(data.billing_invoice_split_setting_id, mode, lineItems, assignments);
     const lineInvoiceNumbers = new Set(lineRows.map((row) => row.invoice_number));
@@ -159,7 +160,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
       <div className="billing-settings-dialog-body">
         <p className="billing-settings-dialog-codes"><span><strong>{selectedCode.issue_code}</strong>{selectedCode.recipient_name}</span></p>
         <h5>1. 請求書の分割数</h5>
-        <label>分割数 <select value={splitCount} onChange={(event) => { const count = Number(event.target.value); setSplitCount(count); setAssignments((current) => Object.fromEntries(Object.entries(current).filter(([, value]) => Number(value) <= count))); }}>{Array.from({ length: 8 }, (_, index) => index + 2).map((number) => <option key={number} value={number}>{number}枚</option>)}</select></label>
+        <label>分割数 <select value={splitCount} onChange={(event) => { const count = Number(event.target.value); setSplitCount(count); setOtherInvoiceNumber((current) => Math.min(current, count)); setAssignments((current) => Object.fromEntries(Object.entries(current).filter(([, value]) => Number(value) <= count))); }}>{Array.from({ length: 8 }, (_, index) => index + 2).map((number) => <option key={number} value={number}>{number}枚</option>)}</select></label>
         <h5>2. 請求書の分け方</h5>
         <label><input type="radio" checked={mode === 'unit'} onChange={() => changeMode('unit')} /> 区画で分ける</label>
         <label><input type="radio" checked={mode === 'line_item'} onChange={() => changeMode('line_item')} /> 明細項目で分ける</label>
@@ -167,6 +168,7 @@ export function InvoiceSplitSettings({ propertyId, lineItems, canEdit }: { prope
         <h5>3. {mode === 'unit' ? '区画ごとの請求書' : mode === 'line_item' ? '明細項目の請求書' : '明細項目で独立させる請求書'}</h5>
         <div className="allocation-targets">
           {mode === 'unit' ? unitTargets.map((target) => <label key={target.key}><span>{target.label}</span><select value={assignments[target.key] ?? '1'} onChange={(event) => setAssignments({ ...assignments, [target.key]: event.target.value })}>{Array.from({ length: splitCount }, (_, index) => index + 1).map((number) => <option key={number} value={number}>請求書 {number}</option>)}</select></label>) : lineItems.map((item) => <label key={item.asset_billing_line_item_id}><span>{item.line_item_name}</span><select value={assignments[item.asset_billing_line_item_id] ?? (mode === 'line_item_unit' ? '' : '1')} onChange={(event) => setAssignments({ ...assignments, [item.asset_billing_line_item_id]: event.target.value })}>{mode === 'line_item_unit' && <option value="">区画に従う</option>}{Array.from({ length: splitCount }, (_, index) => index + 1).map((number) => <option key={number} value={number}>請求書 {number}</option>)}</select></label>)}
+          {mode !== 'unit' && <label><span>その他（上記以外の明細項目）</span><select value={otherInvoiceNumber} onChange={(event) => setOtherInvoiceNumber(Number(event.target.value))}>{Array.from({ length: splitCount }, (_, index) => index + 1).map((number) => <option key={number} value={number}>請求書 {number}</option>)}</select></label>}
           {mode === 'unit' && !unitTargets.length && <p>契約中の区画がありません。</p>}
           {!lineItems.length && <p>請求対象の明細項目が未登録です。</p>}
         </div>

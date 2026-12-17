@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   billedAmounts, calculateSubItem,
-  floorLabel, priceModeLabel, resolveUnitPrice, roundingModeLabel, splitName, taxModeLabel, toExclusive,
+  floorLabel, priceModeLabel, resolveUnitPrice, roundingModeLabel, taxModeLabel, toExclusive,
   basicRatioKey, subItemDefaults, variablePriceMethodLabel, variableUnitPrice,
   type BuildingConfig, type Category, type CategoryId, type ContractRow, type LineItem, type MeterShare,
   type PriceMode, type RoundingMode, type SubItem, type TaxMode, type TenantConfig,
@@ -297,7 +297,11 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
   );
   // 分類ごとの色分けです。電気は黄、水道は青、ガスは赤にします。
   const categoryClass = (id: CategoryId) => `meter-cat-${id}`;
-  const rowLabel = (tenant: TenantConfig, index: number) => tenant.rows.length > 1 ? `${tenant.name}（${splitName(tenant.rows[index], index)}）` : tenant.name;
+  const rowUnitLabel = (row: ContractRow) => {
+    const labels = row.unitIds.map((id) => unitLabel(unitById.get(id))).filter(Boolean);
+    return [...new Set(labels)].join('・') || '区画未設定';
+  };
+  const rowLabel = (tenant: TenantConfig, index: number) => tenant.rows.length > 1 ? `${tenant.name}（${rowUnitLabel(tenant.rows[index])}）` : tenant.name;
   // 使用量の入力は、メーターの並び順（検針表と同じ順）でテナントの行ごとにまとめます。
   // 中間検針のあるメーターは、区間ごとに請求先のテナントの行へ並べます。
   // 区画が未割当のメーター・空室の区間は、階ごとに「未割当」「空室」として並べます（請求しません）。
@@ -537,7 +541,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
               </> : null}
             </tr>,
             ...(result.tenant.splitEnabled ? result.rows.map((row) => <tr key={`${result.tenant.id}-${row.index}`} className="meter-split-row">
-              <td className="meter-col-name">{splitName(row.row, row.index)}{result.tenant.invoiceSplitByUnit ? <small>請求書 {row.row.invoiceNo}</small> : null}</td>
+              <td className="meter-col-name">{rowUnitLabel(row.row)}{result.tenant.invoiceSplitByUnit ? <small>請求書 {row.row.invoiceNo}</small> : null}</td>
               {visibleCategories.map((item) => <td key={item.id} className="numeric">{yen.format(row.categories.find((value) => value.category.id === item.id)?.amount ?? 0)}</td>)}
               {billableSurcharges.map((item) => <td key={item.id} className="numeric">{yen.format(row.surcharges.find((value) => value.surcharge.id === item.id)?.amount ?? 0)}</td>)}
               <td className="numeric">{yen.format(row.total)}</td>
@@ -919,7 +923,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
               ])}</tr>
             </thead>
             <tbody>{tenants.flatMap((tenant) => tenant.rows.map((row, index) => <tr key={row.id} className={`${index === 0 ? 'meter-contract-first' : 'meter-contract-sub'}${tenant.splitEnabled ? ' meter-contract-split' : ''}`}>
-              <td className="meter-col-name">{index === 0 ? <strong>{tenant.name}</strong> : <span className="meter-contract-continued">{tenant.name}</span>}{tenant.splitEnabled ? <input className="meter-split-label" value={row.splitLabel} placeholder={`分割 ${index + 1} の識別名（3F など）`} onChange={(event) => updateRow(tenant.id, index, { splitLabel: event.target.value })} /> : null}</td>
+              <td className="meter-col-name">{index === 0 ? <strong>{tenant.name}</strong> : <span className="meter-contract-continued">{tenant.name}</span>}</td>
               {visibleCategories.flatMap((item) => {
                 const billableItems = tenantBillableSubItemsFor(item);
                 const enabled = row.categoryBillable[item.id] !== false;

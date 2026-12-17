@@ -69,6 +69,18 @@ const meters: MeterShare[] = [
   { id: 'M2', subItemId: 'water_usage', code: 'W-2', label: '1F', tenantId: 'T1', rowIndex: 0, usage: 14.3 },
 ];
 
+test('タグ別表示では各タグの使用量を丸めてから金額を計算する', () => {
+  const taggedMeters: MeterShare[] = [
+    { ...meters[0], usage: 0.6, tagId: 'a', tagName: 'A' },
+    { ...meters[1], usage: 0.6, tagId: 'b', tagName: 'B' },
+  ];
+  const item = water({ invoiceByMeterTag: true, priceMode: 'fixed', defaultUnitPrice: 10, usageRoundingDigits: 0 });
+  const split = calculateSubItem(item, category, row, 'T1', 0, taggedMeters, 0.1, undefined, { categoryDefaults: { water: { unitPrice: 10, taxMode: 'exclusive' } } });
+  assert.deepEqual(split.groups.map((group) => group.amount), [10, 10]);
+  assert.equal(split.amount, 20);
+  assert.equal(calculateSubItem({ ...item, invoiceByMeterTag: false }, category, row, 'T1', 0, taggedMeters, 0.1, undefined, { categoryDefaults: { water: { unitPrice: 10, taxMode: 'exclusive' } } }).amount, 10);
+});
+
 test('変動単価は、契約単価・メーターの上書きではなくその月の単価を全メーターに使う', () => {
   const result = calculateSubItem(water({ monthly: input({ billedInclusive: 12345, billedUsage: 33.2 }) }), category, row, 'T1', 0, meters, 0.1);
   assert.equal(result.groups.length, 1);
@@ -172,6 +184,24 @@ const electricMeters: MeterShare[] = [
   { id: 'E1', subItemId: 'light', code: 'E-1', label: '2F', tenantId: 'T1', rowIndex: 0, usage: 600 },
   { id: 'E2', subItemId: 'light', code: 'E-2', label: '3F', tenantId: 'T2', rowIndex: 0, usage: 400 },
 ];
+
+test('同じ小分類でもメーターごとにタグの請求明細を採用し、請求先ごとに金額を丸める', () => {
+  const building = electricBuilding(null, 0);
+  building.subItems[1] = { ...building.subItems[1], usageRoundingDigits: 0 };
+  building.lineItemDefaults = { 'L-light': { unitPrice: 10, taxMode: 'exclusive' } };
+  building.surcharges[0].billable = false;
+  const shares: MeterShare[] = [
+    { id: 'A1', subItemId: 'light', code: 'A1', label: '', tenantId: 'T1', rowIndex: 0, usage: 0.6 },
+    { id: 'A2', subItemId: 'light', code: 'A2', label: '', tenantId: 'T1', rowIndex: 0, usage: 0.6, invoiceLineItemId: 'L-power' },
+    { id: 'B1', subItemId: 'light', code: 'B1', label: '', tenantId: 'T2', rowIndex: 0, usage: 0.6 },
+    { id: 'B2', subItemId: 'light', code: 'B2', label: '', tenantId: 'T2', rowIndex: 0, usage: 0.6 },
+  ];
+  const { results, building: effective } = calculateAll(electricTenants, building, shares);
+  const lines = meterInvoiceLines(results, effective).filter((line) => line.sourceId === 'light');
+  assert.deepEqual(lines.map((line) => [line.tenantId, line.lineItemId, line.usage, line.amount]), [
+    ['T1', 'L-light', 1, 10], ['T1', 'L-power', 1, 10], ['T2', 'L-light', 1, 10],
+  ]);
+});
 
 test('回収は基本料込みの電気計と使用量計で、算出した税抜単価を各テナントの増額分に使う', () => {
   // 電気計：基本料10,000＋電灯1,000kWh×30円＝40,000円 → 税込44,000円

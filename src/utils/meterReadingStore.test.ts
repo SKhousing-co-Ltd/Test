@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { computeMonth, contractItemBillable, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
+import { computeMonth, contractItemBillable, loadMeterInvoiceData, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
 import { floorLabel, subItemDefaults, type ContractRow, type RoundingMode, type SubItem, type SumMode } from './meterReading.ts';
 import { addDays, type AssetMeter, type Occupancy } from './meterAllocation.ts';
 
@@ -81,6 +81,26 @@ const rowsOf = (table: string, op: string) => {
 };
 const filtersOf = (table: string, op: string) => calls.find((entry) => entry.table === table && entry.op === op)?.filters;
 const reset = () => { calls.length = 0; };
+
+test('未確定の検針月は請求書へ明細を連携しない', async () => {
+  const queried: string[] = [];
+  const draftClient = {
+    from: (table: string) => {
+      queried.push(table);
+      assert.equal(table, 'meter_reading_month');
+      const query = {
+        select: () => query,
+        eq: () => query,
+        in: () => Promise.resolve({ data: [{ billing_month: '2026-12-01', meter_date: '2026-11-15', status: 'draft' }], error: null }),
+      };
+      return query;
+    },
+  } as unknown as SupabaseClient;
+  const result = await loadMeterInvoiceData(draftClient, 'A1', 2026, 12);
+  assert.equal(result.status, 'draft');
+  assert.deepEqual(result.lines, []);
+  assert.deepEqual(queried, ['meter_reading_month']);
+});
 
 test('契約区画へ移行前の基本料フラグは請求中として表示する', () => {
   assert.equal(contractItemBillable(subItem('basic', '基本料', 'basic'), { is_billable: false, fixed_amount: null }), true);

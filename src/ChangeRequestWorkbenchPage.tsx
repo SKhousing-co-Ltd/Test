@@ -641,14 +641,18 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const sourceTenant = guessSourceTenantName(request.source_payload);
   const sortedContracts = useMemo(() => [...contracts].sort((a, b) => (a.tenant?.tenant_name ?? '').localeCompare(b.tenant?.tenant_name ?? '', 'ja-JP')), [contracts]);
   const contractFilter = useTextFilter(sortedContracts, sourceTenant, (c) => `${c.tenant?.tenant_name ?? ''} ${c.contract_type ?? ''}`);
-  const tenantFilter = useTextFilter(tenants, sourceTenant, (t) => `${t.tenant_name} ${t.external_tenant_code ?? ''}`);
   const propertyNameById = useMemo(() => new Map(properties.map((p) => [p.asset_id, p.asset_name])), [properties]);
   const activeUnits = useMemo(() => units.filter((unit) => unit.is_active), [units]);
   const unitFilter = useTextFilter(activeUnits, sourceProperty, (u) => `${propertyNameById.get(u.property_id) ?? ''} ${u.floor_label ?? ''} ${u.unit_code} ${u.unit_name ?? ''}`);
   const savedContract = (request.proposed_payload.contract ?? {}) as JsonObject;
   const savedUnits = Array.isArray(request.proposed_payload.units) ? request.proposed_payload.units as JsonObject[] : [];
   const [propertyId, setPropertyId] = useState(String(savedContract.property_id ?? properties.find((item) => item.asset_name === sourceProperty)?.asset_id ?? ''));
-  const [tenantId, setTenantId] = useState(String(savedContract.tenant_id ?? tenants.find((item) => item.tenant_name === sourceTenant)?.tenant_id ?? ''));
+  const propertyTenantIds = useMemo(() => new Set(contractUnits
+    .filter((row) => row.unit?.property_id === propertyId && ['active', 'scheduled'].includes(row.contract?.contract_status ?? ''))
+    .map((row) => row.contract?.tenant_id).filter((id): id is string => Boolean(id))), [contractUnits, propertyId]);
+  const propertyTenants = useMemo(() => tenants.filter((tenant) => propertyTenantIds.has(tenant.tenant_id)), [tenants, propertyTenantIds]);
+  const tenantFilter = useTextFilter(propertyTenants, sourceTenant, (t) => `${t.tenant_name} ${t.external_tenant_code ?? ''}`);
+  const [tenantId, setTenantId] = useState(String(savedContract.tenant_id ?? propertyTenants.find((item) => item.tenant_name === sourceTenant)?.tenant_id ?? ''));
   const [newTenantName, setNewTenantName] = useState(String(savedContract.new_tenant_name ?? (tenantId ? '' : sourceTenant)));
   const [contractType, setContractType] = useState(String(savedContract.contract_type ?? 'lease'));
   const [leaseTermType, setLeaseTermType] = useState(String(savedContract.lease_term_type ?? 'ordinary'));
@@ -717,6 +721,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   }, [contractType, propertyId, units]);
   const saveCreate = async () => {
     if (!supabase || !propertyId || (!tenantId && !newTenantName.trim()) || !selectedUnitIds.length) { onError('物件、テナント、1件以上の区画を入力してください。'); return; }
+    if (tenantId && !propertyTenantIds.has(tenantId)) { onError('選択した物件に契約がある既存テナントを選んでください。'); return; }
     onWorking(true); onError('');
     const unitPayload = selectedUnitIds.map((unitId) => ({ unit_id: unitId, ...(unitDrafts[unitId] ?? {}) }));
     const { error } = await supabase.rpc('save_contract_create_draft', {
@@ -776,12 +781,12 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
     <h4>新規契約とリーシング区画を登録</h4><p>申請原文を確認し、正本へ反映する内容を入力します。</p>
     <ChecklistBox items={['原文の物件名・テナント名・契約期間を確認します。', 'システムに一致する物件・テナントがあるか検索します。', 'リーシング区画と各区画の賃料・面積を契約書と照合します。']} />
     <div className="change-item-editor">
-      <label>物件<select value={propertyId} onChange={(e) => { setPropertyId(e.target.value); setSelectedUnitIds([]); }}><option value="">選択してください</option>{properties.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.asset_name}</option>)}</select></label>
+      <label>物件<select value={propertyId} onChange={(e) => { setPropertyId(e.target.value); setSelectedUnitIds([]); setTenantId(''); setNewTenantName(sourceTenant); }}><option value="">選択してください</option>{properties.map((item) => <option key={item.asset_id} value={item.asset_id}>{item.asset_name}</option>)}</select></label>
       <label>既存テナント
         <input value={tenantFilter.query} onChange={(e) => tenantFilter.setQuery(e.target.value)} placeholder="テナント名・コードで絞り込み" />
         <select value={tenantId} onChange={(e) => { setTenantId(e.target.value); if (e.target.value) setNewTenantName(''); }}>
           <option value="">新規テナントとして入力</option>
-          {tenantId && !tenantFilter.filtered.some((t) => t.tenant_id === tenantId) && (() => { const current = tenants.find((t) => t.tenant_id === tenantId); return current ? <option value={current.tenant_id}>{current.tenant_name}（選択中）</option> : null; })()}
+          {tenantId && !tenantFilter.filtered.some((t) => t.tenant_id === tenantId) && (() => { const current = propertyTenants.find((t) => t.tenant_id === tenantId); return current ? <option value={current.tenant_id}>{current.tenant_name}（選択中）</option> : null; })()}
           {tenantFilter.filtered.map((item) => <option key={item.tenant_id} value={item.tenant_id}>{item.tenant_name}</option>)}
         </select>
       </label>

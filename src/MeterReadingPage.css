@@ -240,7 +240,6 @@
 .meter-assign-table .meter-assign-tenant { min-width: 260px; }
 
 /* テナント一覧：分割した行の識別名は、テナント名の下に入力します。 */
-.meter-settings-panel .meter-col-name .meter-split-label { display: block; width: 180px; margin-top: 3px; text-align: left; }
 
 /* 使用量の入力：検針表と同じく、1行1メーターの表にします。階が変わるところは太い罫線で区切ります。 */
 .meter-table.meter-input-table { width: auto; min-width: 0; table-layout: fixed; }

@@ -9,7 +9,7 @@ import type {
   SurchargePurchase, VariablePriceInput, VariablePriceMethod,
 } from './meterReading';
 import { periodEdge, type BillingPeriodPattern } from './billingDates.ts';
-import { basicRatioKey, calculateAll, contractPriceKey, emptySurchargePurchase, emptyVariablePrice, meterInvoiceLines, meterSourceOrder, subItemDefaults, type MeterInvoiceLine } from './meterReading.ts';
+import { basicRatioKey, calculateAll, contractPriceKey, emptySurchargePurchase, emptyVariablePrice, meterSourceOrder, subItemDefaults, type MeterInvoiceLine } from './meterReading.ts';
 import type { AssetMeter, InputMode, MeterBreak, Occupancy, Period, UnitAssignment, UnitOption } from './meterAllocation';
 import { allocateMeters, basicRatios, eachDay, meteredUnitIds, monthFirst, occupancyRange, occupantsIn, readingPeriod, rowIndexForUnit, totalUsage } from './meterAllocation.ts';
 import { loadSavedTenantOrder, orderTenants } from './tenantOrder.ts';
@@ -50,7 +50,7 @@ export const previousMonthOf = (year: number, month: number) => {
 };
 const numberOrNull = (value: unknown) => value === null || value === undefined || value === '' ? null : Number(value);
 
-type CategorySettingRow = { asset_id: string; category: CategoryId; usage_unit: string; is_billable: boolean; is_basic_billable: boolean };
+type CategorySettingRow = { asset_id: string; category: CategoryId; usage_unit: string; is_billable: boolean; is_basic_billable: boolean; separate_invoice_lines: boolean };
 type SubItemRow = {
   asset_meter_sub_item_id: string; asset_id: string; category: CategoryId; sub_item_name: string; sub_item_kind: 'basic' | 'custom';
   asset_billing_line_item_id: string | null; price_mode: PriceMode; default_unit_price: number | null; tax_mode: TaxMode;
@@ -58,6 +58,7 @@ type SubItemRow = {
   billing_period_pattern_id: string | null; sort_order: number;
   variable_price_method: VariablePriceMethod; unit_price_rounding_digits: number; unit_price_rounding_mode: RoundingMode;
   show_unit_price_on_invoice: boolean; input_mode: InputMode | null;
+  invoice_by_meter_tag: boolean;
   is_monthly_fixed: boolean;
 };
 type MonthSubItemRow = {
@@ -80,7 +81,7 @@ type ContractItemRow = { meter_reading_contract_id: string; asset_meter_sub_item
 export const contractItemBillable = (subItem: Pick<SubItem, 'kind'>, item?: Pick<ContractItemRow, 'is_billable' | 'fixed_amount'>) =>
   item ? (subItem.kind === 'basic' && item.fixed_amount == null ? true : item.is_billable) : true;
 type MonthlyFixedChargeRow = { billing_month: string; meter_reading_contract_id: string; lease_contract_unit_id: string | null; asset_meter_sub_item_id: string; amount: number };
-type MeterRow = { asset_meter_id: string; asset_id: string; asset_meter_sub_item_id: string; meter_code: string; meter_label: string | null; is_active: boolean };
+type MeterRow = { asset_meter_id: string; asset_id: string; asset_meter_sub_item_id: string; asset_meter_tag_id: string | null; use_tag_billing_line_item: boolean; meter_code: string; meter_label: string | null; is_active: boolean };
 type AssignmentRow = { asset_meter_unit_assignment_id: string; asset_meter_id: string; unit_id: string | null; lease_contract_billing_unit_id: string | null; effective_from: string; effective_to: string | null };
 type BreakRow = { asset_meter_id: string; break_date: string; reading: number | null; usage_amount: number | null };
 type OccupancyRow = { occupancy_date: string; unit_id: string; unit_type: string; tenant_id: string; tenant_name: string };
@@ -168,11 +169,11 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
   // 旧検針設定は参照先が多いため、ブラウザーの同時接続上限で通信が切れないよう
   // 小さなグループに分けて読み込みます。
   const [settingResult, subItemResult, surchargeResult, contractResult, meterResult, monthResult] = await retryFailedFetch('検針基本設定', () => Promise.all([
-    client.from('asset_meter_category_setting').select('asset_id, category, usage_unit, is_billable, is_basic_billable').eq('asset_id', assetId),
-    client.from('asset_meter_sub_item').select('asset_meter_sub_item_id, asset_id, category, sub_item_name, sub_item_kind, asset_billing_line_item_id, price_mode, default_unit_price, tax_mode, tax_rounding_mode, amount_calculation_scope, usage_rounding_digits, usage_rounding_mode, usage_display_digits, billing_period_pattern_id, sort_order, variable_price_method, unit_price_rounding_digits, unit_price_rounding_mode, show_unit_price_on_invoice, input_mode, is_monthly_fixed').eq('asset_id', assetId).order('sort_order'),
+    client.from('asset_meter_category_setting').select('asset_id, category, usage_unit, is_billable, is_basic_billable, separate_invoice_lines').eq('asset_id', assetId),
+    client.from('asset_meter_sub_item').select('asset_meter_sub_item_id, asset_id, category, sub_item_name, sub_item_kind, asset_billing_line_item_id, price_mode, default_unit_price, tax_mode, tax_rounding_mode, amount_calculation_scope, usage_rounding_digits, usage_rounding_mode, usage_display_digits, billing_period_pattern_id, sort_order, variable_price_method, unit_price_rounding_digits, unit_price_rounding_mode, show_unit_price_on_invoice, invoice_by_meter_tag, input_mode, is_monthly_fixed').eq('asset_id', assetId).order('sort_order'),
     client.from('asset_meter_surcharge').select('asset_meter_surcharge_id, asset_id, category, surcharge_name, asset_billing_line_item_id, is_billable, billing_period_pattern_id, calculation_scope').eq('asset_id', assetId).order('surcharge_name'),
     client.from('meter_reading_contract').select('meter_reading_contract_id, asset_id, tenant_id, row_no, invoice_number, electric_billable, water_billable, gas_billable, electric_sum_mode, water_sum_mode, gas_sum_mode, amount_rounding_mode, note, split_label, split_items, invoice_note').eq('asset_id', assetId).order('row_no'),
-    client.from('asset_meter').select('asset_meter_id, asset_id, asset_meter_sub_item_id, meter_code, meter_label, is_active').eq('asset_id', assetId).order('sort_order').order('meter_code'),
+    client.from('asset_meter').select('asset_meter_id, asset_id, asset_meter_sub_item_id, asset_meter_tag_id, use_tag_billing_line_item, meter_code, meter_label, is_active').eq('asset_id', assetId).order('sort_order').order('meter_code'),
     client.from('meter_reading_month').select('asset_id, billing_month, meter_date, status').eq('asset_id', assetId).in('billing_month', [billingMonth, previousMonth]),
   ]));
   const [monthSurchargeResult, entryResult, splitResult, monthSubItemResult, assignmentResult, breakResult] = await retryFailedFetch('月次検針データ', () => Promise.all([
@@ -239,7 +240,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
   // 新しい行はここでidを採番しておき、保存時にそのままinsertできるようにします。
   const categories: Category[] = categoryIds.map((id) => {
     const found = settingRows.find((row) => row.category === id);
-    return { id, name: categoryNames[id], unit: found?.usage_unit ?? defaultUnits[id], billable: found?.is_billable ?? true, fixedBillable: found?.is_basic_billable ?? false };
+    return { id, name: categoryNames[id], unit: found?.usage_unit ?? defaultUnits[id], billable: found?.is_billable ?? true, fixedBillable: found?.is_basic_billable ?? false, separateInvoiceLines: found?.separate_invoice_lines ?? false };
   });
 
   const monthlyBySubItem = new Map(((monthSubItemResult.data ?? []) as MonthSubItemRow[]).map((row): [string, VariablePriceInput] => [row.asset_meter_sub_item_id, {
@@ -262,6 +263,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
         variablePriceMethod: row.variable_price_method, unitPriceRoundingDigits: row.unit_price_rounding_digits, unitPriceRoundingMode: row.unit_price_rounding_mode,
         monthly: monthlyBySubItem.get(row.asset_meter_sub_item_id) ?? emptyVariablePrice(),
         showUnitPriceOnInvoice: row.show_unit_price_on_invoice,
+        invoiceByMeterTag: row.invoice_by_meter_tag ?? false,
         isMonthlyFixed: row.is_monthly_fixed,
         // 検針値は使用量で入力します（指針入力は使いません。以前に指針入力へ切り替えた小分類も使用量に戻します）。
         inputMode: 'usage',
@@ -347,6 +349,13 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
   }
   const entryByMeter = new Map(entryRows.map((row) => [row.asset_meter_id, row]));
   const previousReadingByMeter = new Map(previousEntryRows.filter((row) => row.current_reading !== null).map((row) => [row.asset_meter_id, Number(row.current_reading)]));
+  const tagIds = [...new Set(meterRows.map((row) => row.asset_meter_tag_id).filter((id): id is string => Boolean(id)))];
+  const tagResult = tagIds.length
+    ? await client.from('asset_meter_tag').select('asset_meter_tag_id, tag_name, asset_billing_line_item_id').in('asset_meter_tag_id', tagIds)
+    : { data: [], error: null };
+  if (tagResult.error) throw tagResult.error;
+  const tagNames = new Map((tagResult.data ?? []).map((tag) => [tag.asset_meter_tag_id, tag.tag_name]));
+  const tagLineItemIds = new Map((tagResult.data ?? []).map((tag) => [tag.asset_meter_tag_id, tag.asset_billing_line_item_id]));
   const meters: AssetMeter[] = meterRows.filter((row) => row.is_active).map((row) => {
     const entry = entryByMeter.get(row.asset_meter_id);
     const manual = entry?.previous_reading_manual ?? false;
@@ -354,6 +363,8 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
     const installed = numberOrNull(entry?.exchange_installed_reading);
     return {
       id: row.asset_meter_id, subItemId: row.asset_meter_sub_item_id, code: row.meter_code, label: row.meter_label ?? '',
+      tagId: row.asset_meter_tag_id, tagName: tagNames.get(row.asset_meter_tag_id ?? '') ?? null,
+      invoiceLineItemId: row.use_tag_billing_line_item ? tagLineItemIds.get(row.asset_meter_tag_id ?? '') ?? null : null,
       assignments: assignmentsByMeter.get(row.asset_meter_id) ?? [],
       usage: entry ? Number(entry.usage_amount) : 0,
       // 前月指針は、手入力していなければ前月の当月指針を使います。
@@ -797,11 +808,12 @@ export type ConfirmedAmount = {
   usage: number; usageUnit: string; unitPrice: number | null; amount: number;
   showUnitPriceOnInvoice: boolean; showUsageOnInvoice: boolean;
   serviceMonth: string | null; lineSequence: number;
+  invoiceTagId: string | null; invoiceTagName: string | null;
 };
 
 export async function loadConfirmedAmounts(client: SupabaseClient, assetId: string, year: number, month: number): Promise<ConfirmedAmount[]> {
   const { data, error } = await client.from('meter_reading_confirmed_amount')
-    .select('meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence')
+    .select('meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence, invoice_tag_id, invoice_tag_name')
     .eq('asset_id', assetId).eq('billing_month', monthStart(year, month))
     .order('tenant_name').order('row_no').order('line_sequence').order('service_month');
   if (error) throw new Error(`確定した金額を読み込めませんでした: ${error.message}`);
@@ -815,11 +827,13 @@ export async function loadConfirmedAmounts(client: SupabaseClient, assetId: stri
     showUsageOnInvoice: row.show_usage_on_invoice !== false,
     serviceMonth: row.service_month ?? null,
     lineSequence: Number(row.line_sequence ?? 1),
+    invoiceTagId: row.invoice_tag_id ?? null,
+    invoiceTagName: row.invoice_tag_name ?? null,
   }));
 }
 
-// 請求書作成で使う、検針データの明細です。保存済みの検針データから計算し、
-// 確定済みの月は確定したときの金額を使います。検針日は請求期間の計算に使います。
+// 請求書作成で使う検針明細です。確定済みの月だけ確定時の金額を連携します。
+// 検針日は請求期間の計算に使います。
 export async function loadMeterInvoiceData(client: SupabaseClient, assetId: string, year: number, month: number) {
   const billingMonth = monthStart(year, month);
   const previous = previousMonthOf(year, month);
@@ -840,11 +854,15 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     current: currentMonth?.[`meter_date_${category}`] ?? currentMonth?.meter_date ?? '',
     previous: previousMonthRow?.[`meter_date_${category}`] ?? previousMonthRow?.meter_date ?? '',
   }])) as Record<CategoryId, { current: string; previous: string }>;
+  // 入力中の検針値は請求書へ渡さない。確定明細だけが連携対象。
+  if (currentMonth?.status !== 'confirmed') {
+    return { lines: [] as MeterInvoiceLine[], meterDates, status: 'draft' as const };
+  }
 
   // KANAMETERで確定済みの月は、旧検針画面用のスナップショットを組み立てず、
   // KANAME連携用に保存された確定明細を直接使用します。
   if (currentMonth?.status === 'confirmed') {
-    const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, contractBillingResult] = await Promise.all([
+    const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, contractBillingResult, categoryResult] = await Promise.all([
       loadConfirmedAmounts(client, assetId, year, month),
       client.from('asset_meter_sub_item')
         .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
@@ -859,7 +877,10 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       client.from('meter_reading_contract')
         .select('meter_reading_contract_id, items:meter_reading_contract_item(asset_meter_sub_item_id, is_billable)')
         .eq('asset_id', assetId),
+      client.from('asset_meter_category_setting').select('category, separate_invoice_lines').eq('asset_id', assetId),
     ]);
+    if (categoryResult.error) throw new Error(`分類設定を読み込めませんでした: ${categoryResult.error.message}`);
+    const separateByCategory = new Map((categoryResult.data ?? []).map((row) => [row.category, row.separate_invoice_lines]));
     if (subItemResult.error) throw new Error(`検針項目を読み込めませんでした: ${subItemResult.error.message}`);
     if (surchargeResult.error) throw new Error(`増額分設定を読み込めませんでした: ${surchargeResult.error.message}`);
     if (contractBillingResult.error) throw new Error(`テナントごとの請求有無を読み込めませんでした: ${contractBillingResult.error.message}`);
@@ -919,7 +940,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       return {
         meterReadingContractId: row.meterReadingContractId,
         settlementUnitId: row.settlementUnitId,
-        tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceName: row.sourceName,
+        tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceId: row.sourceId, separateInvoiceLine: separateByCategory.get(row.category) ?? false, invoiceTagId: row.invoiceTagId, invoiceTagName: row.invoiceTagName, sourceName: row.sourceName,
         usage: basic || row.sourceKind === 'surcharge' || !showUsageOnInvoice ? null : row.usage,
         unit: basic || row.sourceKind === 'surcharge' || !showUsageOnInvoice ? '' : row.usageUnit,
         unitPrice: row.sourceKind === 'surcharge' || !showUnitPriceOnInvoice ? null : row.unitPrice,
@@ -933,9 +954,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
 
   const snapshot = await loadMeterReading(client, assetId, year, month);
   if (snapshot.status !== 'confirmed') {
-    const { results, building } = computeMonth(snapshot, year, month);
-    // メーター未登録の物件では、初期値だけから0円の公共料金行を作らないようにします。
-    return { lines: snapshot.meters.length ? meterInvoiceLines(results, building) : [], meterDates, status: snapshot.status };
+    return { lines: [] as MeterInvoiceLine[], meterDates, status: snapshot.status };
   }
   const confirmed = await loadConfirmedAmounts(client, assetId, year, month);
   // 確定した金額は、画面と同じテナント・契約行の順に並べます。
@@ -953,7 +972,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       return {
         meterReadingContractId: row.meterReadingContractId,
         settlementUnitId: row.settlementUnitId,
-        tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceName: row.sourceName,
+        tenantId: row.tenantId, tenantName: row.tenantName, invoiceNo: row.invoiceNo, category: row.category, lineItemId: row.lineItemId, sourceId: row.sourceId, separateInvoiceLine: snapshot.building.categories.find((category) => category.id === row.category)?.separateInvoiceLines ?? false, sourceName: row.sourceName,
         usage: basic || row.sourceKind === 'surcharge' || !row.showUsageOnInvoice ? null : row.usage,
         unit: basic || row.sourceKind === 'surcharge' || !row.showUsageOnInvoice ? '' : row.usageUnit,
         // 請求書の表示可否は、確定時に保存した契約情報の設定に従います。

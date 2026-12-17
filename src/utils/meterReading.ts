@@ -39,11 +39,11 @@ export type VariablePriceInput = {
 export const emptyVariablePrice = (): VariablePriceInput => ({ unitPrice: null, billedInclusive: null, billedTax: null, billedExclusive: null, billedUsage: null });
 // 小分類を新しく作るときの、変動単価・請求書の単価表示の既定値です。
 export const subItemDefaults = () => ({
-  showUnitPriceOnInvoice: true, inputMode: 'usage' as InputMode,
+  showUnitPriceOnInvoice: true, invoiceByMeterTag: false, inputMode: 'usage' as InputMode,
   isMonthlyFixed: false,
   variablePriceMethod: 'manual' as VariablePriceMethod, unitPriceRoundingDigits: 2, unitPriceRoundingMode: 'floor' as RoundingMode, monthly: emptyVariablePrice(),
 });
-export type Category = { id: CategoryId; name: string; unit: string; billable: boolean; fixedBillable: boolean };
+export type Category = { id: CategoryId; name: string; unit: string; billable: boolean; fixedBillable: boolean; separateInvoiceLines?: boolean };
 export type SubItem = {
   id: string;
   categoryId: CategoryId;
@@ -60,6 +60,7 @@ export type SubItem = {
   monthly: VariablePriceInput;
   // 請求書に単価を出すかどうかです。オフの小分類は、請求書作成で単価を空欄にします。
   showUnitPriceOnInvoice: boolean;
+  invoiceByMeterTag?: boolean;
   // 従来のビル既定単価です。画面からは設定しなくなりました（明細項目の既定単価を使います）。計算には使いません。
   defaultUnitPrice: number | null;
   // 変動単価の請求額を税込・税抜のどちらで割るか、契約行の単価が税込かどうかです。
@@ -91,7 +92,7 @@ export type Surcharge = { id: string; name: string; categoryId: CategoryId; unit
 export type LineItem = { id: string; name: string; utilityKind: string | null; chargeTypeName: string };
 // テナントの契約行へ振り分けたメーターの使用量です。中間検針のあるメーターは区間ごとに1件になります。
 // tenantId が空のものは、未割当・空室のため請求しない使用量です。
-export type MeterShare = { id: string; meterId?: string; subItemId: string; code: string; label: string; tenantId: string; rowIndex: number; usage: number; unitId?: string };
+export type MeterShare = { id: string; meterId?: string; subItemId: string; code: string; label: string; tagId?: string | null; tagName?: string | null; invoiceLineItemId?: string | null; tenantId: string; rowIndex: number; usage: number; unitId?: string };
 
 export type TenantConfig = {
   id: string;
@@ -362,21 +363,21 @@ export function calculateSubItem(subItem: SubItem, category: Category, row: Cont
   const monthPrice = subItem.priceMode === 'variable' ? toExclusive(variableUnitPrice(subItem, taxRate) ?? 0, subItem, taxRate) : 0;
   const priceOf = (target: MeterShare) => subItem.priceMode === 'variable' ? monthPrice
     : (() => { const resolved = resolveUnitPrice(subItem, target, prices); return toExclusive(resolved.price, subItem, taxRate, resolved.taxMode); })();
-  const usage = roundUsage(own.reduce((sum, target) => sum + target.usage, 0));
+  const combinedUsage = roundUsage(own.reduce((sum, target) => sum + target.usage, 0));
 
   // 単価が違うメーターは、まとめて計算の場合も分けて計算します。
   const buckets = new Map<string, MeterShare[]>();
   // 中間検針で区間に分かれたメーターも、メーターごとに計算する場合は同じメーターを1つにまとめます。
   for (const target of own) {
     const groupKey = scope === 'meter' ? target.meterId ?? target.id : scope === 'unit' ? target.unitId ?? target.id : 'tenant';
-    const key = `${groupKey}:${priceOf(target)}`;
+    const key = `${target.invoiceLineItemId ?? subItem.lineItemId}:${subItem.invoiceByMeterTag ? `${target.tagId ?? 'untagged'}:` : ''}${groupKey}:${priceOf(target)}`;
     buckets.set(key, [...(buckets.get(key) ?? []), target]);
   }
   const groups = [...buckets.entries()].map(([key, rows]) => {
     const groupUsage = roundUsage(rows.reduce((sum, target) => sum + target.usage, 0));
     return { key, label: scope === 'meter' ? rows[0].code : buckets.size > 1 ? `単価${priceOf(rows[0])}円` : 'まとめて計算', usage: groupUsage, unitPrice: priceOf(rows[0]), amount: roundAmount(groupUsage * priceOf(rows[0])) };
   });
-  return { subItem, meters: own, usage, amount: groups.reduce((sum, group) => sum + group.amount, 0), groups };
+  return { subItem, meters: own, usage: subItem.invoiceByMeterTag ? groups.reduce((sum, group) => sum + group.usage, 0) : combinedUsage, amount: groups.reduce((sum, group) => sum + group.amount, 0), groups };
 }
 
 // 基本料の日割りは、基本料の小分類ごとに決めます（基本料の既定の請求期間の入居日数）。
@@ -414,7 +415,7 @@ export type TenantResult = ReturnType<typeof calculateTenant>;
 export type MeterInvoiceLine = {
   meterReadingContractId?: string | null;
   settlementUnitId?: string | null;
-  tenantId: string; tenantName: string; invoiceNo: number; category: CategoryId; lineItemId: string | null; sourceName: string;
+  tenantId: string; tenantName: string; invoiceNo: number; category: CategoryId; lineItemId: string | null; sourceId?: string; separateInvoiceLine?: boolean; invoiceTagId?: string | null; invoiceTagName?: string | null; sourceName: string;
   usage: number | null; unit: string; unitPrice: number | null; amount: number; periodPatternId: string;
   // 単価は、同じ請求明細にまとめる全行が検針計算で、かつ同一単価の場合だけ表示します。
   isMeterCalculated: boolean;
@@ -431,7 +432,7 @@ export function meterSourceOrder(building: BuildingConfig): Map<string, number> 
 export function meterInvoiceLines(results: TenantResult[], building: BuildingConfig): MeterInvoiceLine[] {
   // 分割行（区画）を優先し、各区画の中を小分類順にします。
   // 例: 区画1 電気代→増額分→区画2 電気代→増額分。
-  return results.flatMap((result) => tenantInvoiceLines(result, building).map(({ sourceId: _sourceId, ...line }) => line));
+  return results.flatMap((result) => tenantInvoiceLines(result, building));
 }
 function tenantInvoiceLines(result: TenantResult, building: BuildingConfig): Array<MeterInvoiceLine & { sourceId: string }> {
   const unitOf = (id: CategoryId) => building.categories.find((row) => row.id === id)?.unit ?? '';
@@ -440,15 +441,25 @@ function tenantInvoiceLines(result: TenantResult, building: BuildingConfig): Arr
     const shared = { meterReadingContractId: row.row.id, tenantId: result.tenant.id, tenantName: result.tenant.name, invoiceNo: result.tenant.invoiceSplitByUnit ? row.row.invoiceNo : 1 };
     const subItems = row.categories.flatMap((category) => {
       if (row.row.categoryBillable[category.category.id] === false) return [];
-      return category.subItems.filter((item) => row.row.billable[item.subItem.id]).map((item) => ({
-      ...shared, category: category.category.id, sourceId: item.subItem.id, lineItemId: item.subItem.lineItemId || null, sourceName: item.subItem.name,
+      return category.subItems.filter((item) => row.row.billable[item.subItem.id]).flatMap((item) => {
+      const separate = item.subItem.kind === 'custom' && !item.subItem.isMonthlyFixed
+        && (item.subItem.invoiceByMeterTag || item.meters.some((meter) => meter.invoiceLineItemId));
+      const displayed = separate
+        ? [...new Set(item.meters.map((meter) => `${meter.invoiceLineItemId ?? item.subItem.lineItemId}|${item.subItem.invoiceByMeterTag ? meter.tagId ?? '' : ''}`))].map((key) => {
+            const groupMeters = item.meters.filter((meter) => `${meter.invoiceLineItemId ?? item.subItem.lineItemId}|${item.subItem.invoiceByMeterTag ? meter.tagId ?? '' : ''}` === key);
+            return { result: calculateSubItem(item.subItem, category.category, row.row, result.tenant.id, row.index, groupMeters, building.taxRate, undefined, building), lineItemId: groupMeters[0]?.invoiceLineItemId ?? item.subItem.lineItemId, tagId: item.subItem.invoiceByMeterTag ? groupMeters[0]?.tagId ?? null : null, tagName: item.subItem.invoiceByMeterTag ? groupMeters[0]?.tagName ?? 'タグなし' : null };
+          })
+        : [{ result: item, lineItemId: item.subItem.lineItemId, tagId: null, tagName: null }];
+      return displayed.map(({ result: displayedItem, lineItemId, tagId, tagName }) => ({
+      ...shared, category: category.category.id, sourceId: item.subItem.id, separateInvoiceLine: category.category.separateInvoiceLines, invoiceTagId: tagId, invoiceTagName: tagName, lineItemId: lineItemId || null, sourceName: item.subItem.name,
       // 基本料は固定額なので、数量・単価は出しません。単価が違うメーターが混ざる行と、
       // 請求書に単価を出さない設定の小分類も、単価は空欄にします。
-      usage: item.subItem.kind === 'basic' || item.subItem.isMonthlyFixed ? null : item.usage, unit: item.subItem.kind === 'basic' || item.subItem.isMonthlyFixed ? '' : unitOf(category.category.id),
-      unitPrice: item.subItem.kind !== 'basic' && !item.subItem.isMonthlyFixed && item.subItem.showUnitPriceOnInvoice && item.groups.length === 1 ? item.groups[0].unitPrice : null,
-      amount: item.amount, periodPatternId: item.subItem.periodPatternId,
+      usage: item.subItem.kind === 'basic' || item.subItem.isMonthlyFixed ? null : displayedItem.usage, unit: item.subItem.kind === 'basic' || item.subItem.isMonthlyFixed ? '' : unitOf(category.category.id),
+      unitPrice: item.subItem.kind !== 'basic' && !item.subItem.isMonthlyFixed && item.subItem.showUnitPriceOnInvoice && displayedItem.groups.length === 1 ? displayedItem.groups[0].unitPrice : null,
+      amount: displayedItem.amount, periodPatternId: item.subItem.periodPatternId,
       isMeterCalculated: item.subItem.kind === 'custom' && !item.subItem.isMonthlyFixed,
       }));
+      });
     });
     const surcharges = row.surcharges.filter((item) => row.row.categoryBillable[item.surcharge.categoryId] !== false).map((item) => ({
       ...shared, category: item.surcharge.categoryId, sourceId: item.surcharge.id, lineItemId: item.surcharge.lineItemId || null, sourceName: item.surcharge.name,

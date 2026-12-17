@@ -23,6 +23,27 @@ test('同じ請求明細項目の検針計算が同一単価なら、合算後�
   assert.deepEqual({ usage: result[0].usage, unitPrice: result[0].unitPrice, amount: result[0].amount }, { usage: 150, unitPrice: 30, amount: 4500 });
 });
 
+test('分類で別行表示を指定した明細は小分類ごとに合算する', () => {
+  const result = aggregateMeterLines([
+    meterLine({ sourceId: 'light', separateInvoiceLine: true, usage: 100, amount: 3000 }),
+    meterLine({ sourceId: 'air', separateInvoiceLine: true, usage: 50, amount: 1500 }),
+    meterLine({ sourceId: 'light', separateInvoiceLine: true, usage: 10, amount: 300 }),
+  ]);
+  assert.deepEqual(result.map((line) => line.amount), [3300, 1500]);
+});
+
+test('タグ別に確定した明細は同じ請求項目でもタグごとにまとめる', () => {
+  const result = aggregateMeterLines([
+    meterLine({ invoiceTagId: 'light', invoiceTagName: '電灯', usage: 10, amount: 300 }),
+    meterLine({ invoiceTagId: 'oa', invoiceTagName: 'Ｏ Ａ', usage: 20, amount: 600 }),
+    meterLine({ invoiceTagId: 'light', invoiceTagName: '電灯', usage: 5, amount: 150 }),
+  ]);
+  assert.deepEqual(result.map((line) => [line.invoiceTagName, line.usage, line.amount]), [
+    ['電灯', 15, 450], ['Ｏ Ａ', 20, 600],
+  ]);
+  assert.deepEqual(result.map((line) => line.name), ['電気代', '電気代']);
+});
+
 test('同じ請求明細項目でも通常分と前倒し分は別行にする', () => {
   const result = aggregateMeterLines([
     meterLine({ name: '電気代', usage: 100, amount: 3000 }),
