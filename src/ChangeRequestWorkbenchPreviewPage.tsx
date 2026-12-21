@@ -13,7 +13,7 @@ type RequestRow = {
   proposed_payload: Record<string, unknown>; row_version: number; updated_at: string; lease_contract_id: string | null;
   source_appsuite_record_id: string | null;
   assigned_to: string | null; appsuite_code: string | null; classification_category: string | null;
-  source_record: { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; approval_status: string | null; president_approval_status: string | null; property_name: string | null; tenant_name: string | null } | null;
+  source_record: { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; approval_status: string | null; president_approval_status: string | null; is_cancelled: boolean; property_name: string | null; tenant_name: string | null } | null;
   contractLinked: boolean;
   items: Array<{ change_request_item_id: string; entity_type: string; entity_id: string | null; field_name: string | null; current_value: unknown; proposed_value: unknown }>;
 };
@@ -201,32 +201,34 @@ export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, on
     setLoading(true); setError('');
     const { data: { user: currentUser } } = await supabase.auth.getUser();
     setCurrentUserId(currentUser?.id ?? '');
-    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, row_version, updated_at, assigned_to, appsuite_code, classification_category, lease_contract_id, source_appsuite_record_id, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status, property_name, tenant_name), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value)';
+    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, row_version, updated_at, assigned_to, appsuite_code, classification_category, lease_contract_id, source_appsuite_record_id, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status, is_cancelled, property_name, tenant_name), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value)';
     let activeQuery = supabase.from('change_request').select(selectFields).in('status', ACTIVE);
     let completedQuery = supabase.from('change_request').select(selectFields).in('status', COMPLETED);
-    let completedCountQuery = supabase.from('change_request').select('change_request_id', { count: 'exact', head: true }).in('status', COMPLETED);
     if (role === 'user') {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError('ログイン利用者を確認できません。'); setLoading(false); return; }
       activeQuery = activeQuery.or(`assigned_to.eq.${user.id},and(request_type.eq.contract_term_type_confirmation,assigned_to.is.null)`);
       completedQuery = completedQuery.eq('assigned_to', user.id);
-      completedCountQuery = completedCountQuery.eq('assigned_to', user.id);
     }
-    const [activeResult, completedResult, completedCountResult, propertyResult, tenantResult, unitResult, contractResult, contractUnitResult] = await Promise.all([
+    const [activeResult, completedResult, propertyResult, tenantResult, unitResult, contractResult, contractUnitResult] = await Promise.all([
       activeQuery.order('updated_at', { ascending: false }).limit(1000),
-      showCompleted ? completedQuery.order('updated_at', { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null }),
-      completedCountQuery,
+      completedQuery.order('updated_at', { ascending: false }).limit(1000),
       supabase.from('asset_master').select('asset_id, asset_name, appsuite_aliases, is_rent_roll_visible').order('asset_code'),
       supabase.from('tenant_master').select('tenant_id, tenant_name, external_tenant_code').order('tenant_name'),
       fetchAllPages<UnitRow>((from, to) => supabase!.from('unit_master').select('unit_id, property_id, unit_code, unit_name, floor_label, unit_type, is_active').eq('is_active', true).order('unit_id').range(from, to) as unknown as PromiseLike<PageResponse<UnitRow>>),
       fetchAllPages<ContractRow>((from, to) => supabase!.from('lease_contract').select('lease_contract_id, tenant_id, contract_type, lease_term_type, contract_start_date, contract_end_date, tenant:tenant_master(tenant_name)').order('lease_contract_id').range(from, to) as unknown as PromiseLike<PageResponse<ContractRow>>),
       fetchAllPages<ContractUnitRow>((from, to) => supabase!.from('lease_contract_unit').select('lease_contract_unit_id, lease_contract_id, unit:unit_master(property_id, unit_code, unit_name, floor_label, unit_type)').order('lease_contract_unit_id').range(from, to) as unknown as PromiseLike<PageResponse<ContractUnitRow>>),
     ]);
-    const failed = activeResult.error ?? completedResult.error ?? completedCountResult.error ?? propertyResult.error ?? tenantResult.error ?? unitResult.error ?? contractResult.error ?? contractUnitResult.error;
+    const failed = activeResult.error ?? completedResult.error ?? propertyResult.error ?? tenantResult.error ?? unitResult.error ?? contractResult.error ?? contractUnitResult.error;
     if (failed) setError(`対応依頼を読み込めませんでした: ${failed.message}`);
     else {
-      const activeRows = (activeResult.data ?? []) as unknown as RequestRow[];
-      const completedRows = (completedResult.data ?? []) as unknown as RequestRow[];
+      const isCancelledSource = (row: RequestRow) => row.source_type === 'desknets' && (
+        row.source_record?.is_cancelled === true
+        || /取り消|取下|取消|cancel(?:led|ed)?|withdrawn/i.test(row.source_record?.approval_status ?? '')
+        || /取り消|取下|取消|cancel(?:led|ed)?|withdrawn/i.test(row.source_record?.president_approval_status ?? '')
+      );
+      const activeRows = ((activeResult.data ?? []) as unknown as RequestRow[]).filter((row) => !isCancelledSource(row));
+      const completedRows = ((completedResult.data ?? []) as unknown as RequestRow[]).filter((row) => !isCancelledSource(row));
       const appsuiteRecordIds = [...new Set(activeRows.filter((row) => row.source_type === 'desknets' && row.source_appsuite_record_id).map((row) => row.source_appsuite_record_id!))];
       const linkedRecordIds = new Set<string>();
       if (appsuiteRecordIds.length) {
@@ -267,7 +269,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, on
       const openRows = activeWithLinkState.filter((row) => !row.contractLinked);
       const contractLinkedRows = activeWithLinkState.filter((row) => row.contractLinked);
       const rows = showCompleted ? [...completedWithLinkState, ...contractLinkedRows] : openRows;
-      setRequestCounts({ active: openRows.length, completed: (completedCountResult.count ?? 0) + contractLinkedRows.length });
+      setRequestCounts({ active: openRows.length, completed: completedRows.length + contractLinkedRows.length });
       setRequests(rows); setProperties(propertyResult.data ?? []); setTenants(tenantResult.data ?? []);
       setUnits(unitResult.data ?? []); setContracts((contractResult.data ?? []) as unknown as ContractRow[]); setContractUnits(contractUnitResult.data ?? []);
       if (deepLinkContractId && !ignoreContractDeepLink) {
