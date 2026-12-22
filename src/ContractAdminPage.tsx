@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { supabase } from "./lib/supabase";
 import "./ContractAdminPage.css";
@@ -81,6 +81,15 @@ type Contract = {
 };
 type RentChange = { action: 'upsert' | 'remove'; effective_from: string; monthly_rent_amount?: number; monthly_common_charge_amount?: number | null };
 const todayInJapan = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
+const contractPeriodGroup = (contract: Contract) => {
+  const today = todayInJapan();
+  if (contract.contract_status === "terminated" || contract.contract_status === "expired"
+    || Boolean(contract.contract_end_date && contract.contract_end_date < today)) return "ended" as const;
+  if (contract.contract_status === "active"
+    && (!contract.contract_start_date || contract.contract_start_date <= today)
+    && (!contract.contract_end_date || contract.contract_end_date >= today)) return "current" as const;
+  return "other" as const;
+};
 type Workflow = {
   id: string;
   title: string;
@@ -163,6 +172,8 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
   const [properties, setProperties] = useState<Property[]>([]);
   const [units, setUnits] = useState<UnitOption[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
+  const [contractSearch, setContractSearch] = useState("");
+  const [contractMenuOpen, setContractMenuOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(initial);
   const [selectedId, setSelectedId] = useState("");
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -175,6 +186,34 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
   const [rentReason, setRentReason] = useState("");
   const [rentCancelDate, setRentCancelDate] = useState("");
   const [rentSaving, setRentSaving] = useState(false);
+  const filteredContracts = useMemo(() => {
+    const query = contractSearch.normalize("NFKC").trim().toLocaleLowerCase("ja-JP");
+    if (!query) return contracts;
+    return contracts.filter((contract) => {
+      const values = [
+        contract.lease_contract_id,
+        contract.tenant?.tenant_name,
+        contract.contract_type,
+        contractTypeLabels[contract.contract_type ?? ""],
+        contract.lease_term_type,
+        contract.contract_status,
+        contract.contract_start_date,
+        contract.contract_end_date,
+        ...((contract.contract_units ?? []).flatMap(({ unit }) => [
+          unit?.unit_code,
+          unit?.unit_name,
+          unit?.floor_label,
+          unit?.unit_type,
+        ])),
+      ];
+      return values.some((value) => value?.normalize("NFKC").toLocaleLowerCase("ja-JP").includes(query));
+    });
+  }, [contracts, contractSearch]);
+  const visibleContracts = useMemo(() => {
+    if (!selectedId || filteredContracts.some((contract) => contract.lease_contract_id === selectedId)) return filteredContracts;
+    const selected = contracts.find((contract) => contract.lease_contract_id === selectedId);
+    return selected ? [selected, ...filteredContracts] : filteredContracts;
+  }, [contracts, filteredContracts, selectedId]);
   const setBtoB = async (registered: boolean) => {
     if (!supabase || !selectedId) return;
     setBusy(true);
@@ -351,6 +390,12 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
     });
   }, [selectedId]);
   const choose = (id: string) => {
+    setContractMenuOpen(false);
+    if (!id) {
+      setSelectedId("");
+      setDraft((current) => ({ ...initial, property_id: current.property_id }));
+      return;
+    }
     setSelectedId(id);
     const row = contracts.find((c) => c.lease_contract_id === id);
     const allocation = row?.contract_units?.[0];
@@ -375,6 +420,14 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
       ),
       deposit_amount: String(allocation.deposit_amount ?? ""),
     });
+  };
+  const startNewContract = () => {
+    setContractMenuOpen(false);
+    setSelectedId("");
+    setDraft((current) => ({ ...initial, property_id: current.property_id }));
+    setContractSearch("");
+    setMessage("");
+    setError("");
   };
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -447,6 +500,8 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
             value={draft.property_id}
             onChange={(e) => {
               setSelectedId("");
+              setContractSearch("");
+              setContractMenuOpen(false);
               setDraft({ ...initial, property_id: e.target.value });
               onPropertyChange?.(e.target.value);
             }}
@@ -459,30 +514,110 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
             ))}
           </select>
         </label>
-        <label className="contract-admin-existing">
-          既存契約
-          <select
-            disabled={!draft.property_id}
-            value={selectedId}
-            onChange={(e) => choose(e.target.value)}
-          >
-            <option value="">新規契約を登録</option>
-            {contracts.map((c) => (
-              <option key={c.lease_contract_id} value={c.lease_contract_id}>
-                {c.tenant?.tenant_name ?? "契約先未設定"} /{" "}
-                {c.contract_type
-                  ? (contractTypeLabels[c.contract_type] ?? c.contract_type)
-                  : "種別未設定"} /{" "}
-                {c.lease_term_type === "ordinary"
-                  ? "普通賃貸借"
-                  : c.lease_term_type === "fixed_term"
-                    ? "定期賃貸借"
-                    : "形態未確認"} /{" "}
-                {contractUnitLabels(c.contract_units)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div
+          className="contract-admin-existing"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setContractMenuOpen(false);
+            }
+          }}
+        >
+          <label htmlFor="contract-admin-search">既存契約</label>
+          <div className="contract-admin-picker">
+            <input
+              id="contract-admin-search"
+              type="search"
+              value={contractSearch}
+              disabled={!draft.property_id}
+              onFocus={() => setContractMenuOpen(true)}
+              onChange={(e) => {
+                setContractSearch(e.target.value);
+                setContractMenuOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setContractMenuOpen(false);
+                if (event.key === "Enter" && filteredContracts[0]) {
+                  event.preventDefault();
+                  choose(filteredContracts[0].lease_contract_id);
+                }
+              }}
+              placeholder="契約者・契約ID・区画で検索"
+              aria-label="既存契約をフリーワードで検索"
+              aria-controls="contract-admin-candidates"
+              aria-expanded={contractMenuOpen}
+              aria-autocomplete="list"
+            />
+            <button
+              type="button"
+              className="contract-admin-picker-trigger"
+              disabled={!draft.property_id}
+              aria-haspopup="listbox"
+              aria-controls="contract-admin-candidates"
+              aria-expanded={contractMenuOpen}
+              onClick={() => setContractMenuOpen((open) => !open)}
+            >
+              <span>
+                {selectedId
+                  ? `${contracts.find((contract) => contract.lease_contract_id === selectedId)?.tenant?.tenant_name ?? "契約先未設定"} / ${contractUnitLabels(contracts.find((contract) => contract.lease_contract_id === selectedId)?.contract_units ?? null)}`
+                  : "契約候補を選択"}
+              </span>
+              <span aria-hidden="true">{contractMenuOpen ? "▲" : "▼"}</span>
+            </button>
+            {contractMenuOpen && (
+              <div id="contract-admin-candidates" className="contract-admin-candidate-list" role="listbox" aria-label="契約候補">
+                {(["current", "ended", "other"] as const).map((group) => {
+                  const groupContracts = visibleContracts.filter((contract) => contractPeriodGroup(contract) === group);
+                  if (!groupContracts.length) return null;
+                  const heading = group === "current" ? "期間中の契約" : group === "ended" ? "終了した契約" : "下書き・開始前";
+                  return (
+                    <section className={`contract-admin-candidate-group ${group}`} key={group}>
+                      <h4>{heading}<span>{groupContracts.length}件</span></h4>
+                      {groupContracts.map((contract) => {
+                        const selectedOutsideSearch = contract.lease_contract_id === selectedId
+                          && !filteredContracts.some((candidate) => candidate.lease_contract_id === selectedId);
+                        return (
+                          <button
+                            type="button"
+                            className="contract-admin-candidate"
+                            key={contract.lease_contract_id}
+                            role="option"
+                            aria-selected={contract.lease_contract_id === selectedId}
+                            onClick={() => choose(contract.lease_contract_id)}
+                          >
+                            <span className="contract-admin-candidate-heading">
+                              <strong>{contract.tenant?.tenant_name ?? "契約先未設定"}</strong>
+                              <span>{contract.contract_status === "active" ? "有効" : contract.contract_status === "draft" ? "下書き" : contract.contract_status === "terminated" ? "解約済" : contract.contract_status === "expired" ? "期限切れ" : contract.contract_status}</span>
+                            </span>
+                            <span className="contract-admin-candidate-meta">
+                              {contract.contract_type ? contractTypeLabels[contract.contract_type] ?? contract.contract_type : "種別未設定"}
+                              <span aria-hidden="true"> · </span>
+                              {contract.lease_term_type === "ordinary" ? "普通賃貸借" : contract.lease_term_type === "fixed_term" ? "定期賃貸借" : "形態未確認"}
+                              <span aria-hidden="true"> · </span>
+                              {contract.contract_start_date ?? "開始日未設定"}
+                              {contract.contract_end_date ? ` ～ ${contract.contract_end_date}` : " ～ 期間未定"}
+                            </span>
+                            <span className="contract-admin-candidate-units">{contractUnitLabels(contract.contract_units)}</span>
+                            <span className="contract-admin-candidate-id">ID: {contract.lease_contract_id}{selectedOutsideSearch ? " · 選択中" : ""}</span>
+                          </button>
+                        );
+                      })}
+                    </section>
+                  );
+                })}
+                {filteredContracts.length === 0 && <p className="contract-admin-search-empty">一致する契約候補がありません。</p>}
+              </div>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="secondary-button contract-admin-new-button"
+          disabled={!draft.property_id || busy}
+          aria-pressed={!selectedId}
+          onClick={startNewContract}
+        >
+          ＋ 新規契約を登録
+        </button>
       </div>
       {selectedId && (
         <section className="contract-admin-workflows">
