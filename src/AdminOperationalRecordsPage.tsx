@@ -151,6 +151,54 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   };
   useEffect(() => { void load(); }, [kind]);
   useEffect(() => {
+    if (!garage) return;
+    const refresh = () => { if (!garageDraft && !saving) void load(); };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [garage, garageDraft, saving]);
+  useEffect(() => {
+    if (!garage || !supabase || !garageAssets.length || !rows.length || garageDraft || saving) return;
+    let cancelled = false;
+    void (async () => {
+      const contractIds = [...new Set(rows.map((row) => String(row.lease_contract_id ?? '')).filter(Boolean))];
+      if (!contractIds.length) return;
+      const fees = await supabase!.from('lease_contract').select('lease_contract_id,garage_certificate_fee_amount').in('lease_contract_id', contractIds);
+      if (fees.error || cancelled) return;
+      const feeByContract = new Map((fees.data ?? []).map((row) => [row.lease_contract_id, Number(row.garage_certificate_fee_amount ?? 0)]));
+      const changed = rows.filter((row) => !row.invoice_issued_on && feeByContract.has(String(row.lease_contract_id)) && Number(row.unit_fee_amount ?? 0) !== feeByContract.get(String(row.lease_contract_id)));
+      const groups = garageGroups(changed);
+      let updated = false;
+      for (const group of groups) {
+        if (cancelled) return;
+        const asset = garageAssets.find((item) => item.short_name === group[0].building_name || item.asset_name === group[0].building_name);
+        const date = String(group[0].issued_on ?? '');
+        if (!asset || !/^\d{4}-\d{2}/.test(date)) continue;
+        const saved = await loadSavedInvoiceSheet(supabase!, asset.asset_id, Number(date.slice(0, 4)), Number(date.slice(5, 7)));
+        const spot = saved?.sheet?.spotInvoices?.find((item) => item.id === String(group[0].batch_id || group[0].id));
+        if (spot && spot.state !== 'draft') continue;
+        if (spot && saved?.sheet) {
+          const changedIds = new Set(group.map((row) => row.id));
+          const nextSpot = { ...spot, rows: recalcInvoices(spot.rows.map((row) => {
+            if (!row.garageCertificateRecordId || !changedIds.has(row.garageCertificateRecordId)) return row;
+            const record = group.find((item) => item.id === row.garageCertificateRecordId)!;
+            const fee = feeByContract.get(String(record.lease_contract_id))!;
+            const values = [...row.values]; values[14] = displayMoney(fee); values[15] = displayMoney(fee);
+            return { ...row, values };
+          })) };
+          await saveInvoiceSheet(supabase!, asset.asset_id, Number(date.slice(0, 4)), Number(date.slice(5, 7)), { ...saved.sheet, spotInvoices: saved.sheet.spotInvoices!.map((item) => item.id === spot.id ? nextSpot : item) });
+        }
+        for (const record of group) {
+          const fee = feeByContract.get(String(record.lease_contract_id))!;
+          const result = await supabase!.from('garage_certificate_records').update({ unit_fee_amount: fee, billing_amount: String(fee) }).eq('id', record.id).is('invoice_issued_on', null);
+          if (result.error) throw result.error;
+          updated = true;
+        }
+      }
+      if (updated && !cancelled) await load();
+    })().catch((reason) => { if (!cancelled) setError(`車庫証明料金を更新できませんでした: ${reason instanceof Error ? reason.message : String(reason)}`); });
+    return () => { cancelled = true; };
+  }, [garage, rows, garageAssets, garageDraft, saving]);
+  useEffect(() => {
     if (garage || !supabase || !garageAssets.length || !rows.length) return;
     let active = true;
     const groups = new Map<string, { assetId: string; year: number; month: number }>();
@@ -216,7 +264,7 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     setGarageContracts([]);
     setGarageContractsLoading(true);
     void (async () => {
-      const dates = new Set([today]);
+      const dates = new Set([today, garageDraft.issued_on].filter(Boolean));
       for (let offset = 0; ; offset += 1000) {
         const starts = await supabase.from('lease_contract_unit')
           .select('lease_contract_unit_id,lease_start_date,contract:lease_contract(contract_start_date),unit:unit_master!inner(property_id,unit_type)')
@@ -252,14 +300,17 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
         setGarageDraft((current) => current && current.asset_id === selectedAssetId
           ? { ...current, tenant_id: current.tenant_id && !tenants.has(current.tenant_id) ? '' : current.tenant_id || nextContracts.find((contract) => editingGarageRows?.[0]?.tenant_name === contract.tenant_name)?.tenant_id || '', items: current.items.map((item) => {
             if (validKeys.has(item.contractKey) || !item.contractKey) return item;
-            const match = nextContracts.find((contract) => contract.lease_contract_id === item.contractKey.slice(0, -1) && (!item.parking_number || item.parking_number.endsWith(contract.space_number)));
+            const originalContractId = item.contractKey.slice(0, -1);
+            const match = nextContracts.find((contract) => contract.lease_contract_id === originalContractId && item.parking_number === `${contract.parking_type_name}：${contract.space_number}`)
+              ?? nextContracts.find((contract) => contract.lease_contract_id === originalContractId)
+              ?? nextContracts.find((contract) => contract.tenant_name === editingGarageRows?.[0]?.tenant_name && item.parking_number === `${contract.parking_type_name}：${contract.space_number}`);
             return match ? { ...item, contractKey: contractKey(match) } : { ...item, contractKey: '' };
           }) }
           : current);
       }
     })().catch((reason) => { if (!cancelled) setError(`駐車場契約を読み込めませんでした: ${reason instanceof Error ? reason.message : String(reason)}`); }).finally(() => { if (!cancelled) { setGarageTenantsLoading(false); setGarageContractsLoading(false); } });
     return () => { cancelled = true; };
-  }, [garageDraft?.asset_id]);
+  }, [garageDraft?.asset_id, garageDraft?.issued_on]);
   const selectedPrice = prices.find((price) => price.building_name === draft?.building_name);
   const originalCard = editingCardId ? rows.find((row) => row.id === editingCardId) : null;
   const cardBillingChanged = !originalCard || !draft || ['ordered_on', 'building_name', 'tenant_name', 'order_type', 'quantity'].some((key) => String(originalCard[key] ?? '') !== draft[key]);
@@ -270,7 +321,7 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
   const garageTotal = garageDraft?.items.reduce((sum, item) => {
     const contract = garageContracts.find((candidate) => contractKey(candidate) === item.contractKey);
     const recordedFee = editingGarageRows?.find((row) => row.id === item.id)?.unit_fee_amount;
-    return sum + (recordedFee == null ? contract?.fee ?? 0 : Number(recordedFee));
+    return sum + (editingGarageRows?.[0]?.invoice_issued_on ? Number(recordedFee ?? 0) : contract?.fee ?? Number(recordedFee ?? 0));
   }, 0) ?? 0;
   const selectedTenantContracts = garageContracts.filter((contract) => contract.tenant_id === garageDraft?.tenant_id);
   const filteredGarageAssets = garageAssets.filter((asset) => {
@@ -350,9 +401,9 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
     if (!supabase || !garageDraft) return;
     const asset = garageAssets.find((item) => item.asset_id === garageDraft.asset_id);
     const selected = garageDraft.items.map((item) => ({ item, contract: garageContracts.find((candidate) => contractKey(candidate) === item.contractKey) }));
-    if (!asset || !garageDraft.issued_on || !garageDraft.tenant_id) { setError('有効な発行日を入力し、ビルとテナントを選択してください。'); return; }
+    if (!asset || !garageDraft.issued_on || (!garageDraft.tenant_id && selected.length > 0)) { setError('有効な発行日を入力し、ビルとテナントを選択してください。'); return; }
     if (selected.some(({ contract }) => contract?.tenant_id !== garageDraft.tenant_id)) { setError('選択したテナントの契約を選んでください。'); return; }
-    if (!selected.length || selected.some(({ item, contract }) => !contract || (!item.vehicle_model.trim() && !item.registration_number.trim()))) { setError('各枠の契約と車種または車両番号を入力してください。'); return; }
+    if ((!selected.length && !editingGarageRows) || selected.some(({ item, contract }) => !contract || (!item.vehicle_model.trim() && !item.registration_number.trim()))) { setError('各枠の契約と車種または車両番号を入力してください。'); return; }
     if (new Set(selected.map(({ item }) => item.contractKey)).size !== selected.length) { setError('同じ駐車場契約は重複して追加できません。'); return; }
     setSaving(true); setError('');
     const batchId = editingGarageRows ? String(editingGarageRows[0].batch_id || editingGarageRows[0].id) : crypto.randomUUID();
@@ -361,14 +412,14 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
       building_name: asset.short_name || asset.asset_name, tenant_name: contract!.tenant_name,
       contact_name: garageDraft.contact_name.trim(), phone_number: garageDraft.phone_number.trim(),
       parking_number: `${contract!.parking_type_name}：${contract!.space_number}`, vehicle_information: vehicleInformation(item),
-      quantity: 1, unit_fee_amount: editingGarageRows?.find((row) => row.id === item.id && row.lease_contract_id === contract!.lease_contract_id)?.unit_fee_amount ?? contract!.fee,
-      billing_amount: String(editingGarageRows?.find((row) => row.id === item.id && row.lease_contract_id === contract!.lease_contract_id)?.unit_fee_amount ?? contract!.fee), notes: garageDraft.notes.trim(),
+      quantity: 1, unit_fee_amount: editingGarageRows?.[0]?.invoice_issued_on ? Number(editingGarageRows.find((row) => row.id === item.id)?.unit_fee_amount ?? contract!.fee) : contract!.fee,
+      billing_amount: String(editingGarageRows?.[0]?.invoice_issued_on ? Number(editingGarageRows.find((row) => row.id === item.id)?.unit_fee_amount ?? contract!.fee) : contract!.fee), notes: garageDraft.notes.trim(),
       invoice_issued_on: editingGarageRows?.find((row) => row.id === item.id)?.invoice_issued_on ?? null, created_by: editingGarageRows?.find((row) => row.id === item.id)?.created_by ?? userId, person_in_charge: editingGarageRows?.find((row) => row.id === item.id)?.person_in_charge ?? userName,
     }));
     try {
-      const contractUnitsForVehicles = await supabase.from('lease_contract_unit').select('lease_contract_unit_id,lease_contract_id,unit_id')
+      const contractUnitsForVehicles = selected.length ? await supabase.from('lease_contract_unit').select('lease_contract_unit_id,lease_contract_id,unit_id')
         .in('lease_contract_id', [...new Set(selected.map(({ contract }) => contract!.lease_contract_id))])
-        .in('unit_id', [...new Set(selected.map(({ contract }) => contract!.unit_id))]);
+        .in('unit_id', [...new Set(selected.map(({ contract }) => contract!.unit_id))]) : { data: [], error: null };
       if (contractUnitsForVehicles.error) throw new Error(`車両情報の契約を確認できませんでした: ${contractUnitsForVehicles.error.message}`);
       for (const { item, contract } of selected) {
         const unit = (contractUnitsForVehicles.data ?? []).find((row) => row.lease_contract_id === contract!.lease_contract_id && row.unit_id === contract!.unit_id);
@@ -389,11 +440,29 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
         if (inserted.error) throw new Error(`車両情報を契約へ登録できませんでした: ${inserted.error.message}`);
       }
       if (editingGarageRows) {
+        const saved = await loadSavedInvoiceSheet(supabase, asset.asset_id, Number(garageDraft.issued_on.slice(0, 4)), Number(garageDraft.issued_on.slice(5, 7)));
+        const sheet = saved?.sheet;
+        const spot = sheet?.spotInvoices?.find((entry) => entry.id === batchId);
+        if (spot && spot.state !== 'draft') throw new Error('請求確定後の発行記録は変更・削除できません。');
+        const removedIds = editingGarageRows.filter((row) => !payload.some((record) => record.id === row.id)).map((row) => row.id);
+        const removedIdSet = new Set(removedIds);
+        const nextSheet = sheet && spot ? { ...sheet, spotInvoices: (sheet.spotInvoices ?? []).flatMap((entry) => {
+          if (entry.id !== batchId) return [entry];
+          const nextRows = recalcInvoices(entry.rows.filter((row) => !row.garageCertificateRecordId || !removedIdSet.has(row.garageCertificateRecordId)).map((row) => {
+            const record = payload.find((candidate) => candidate.id === row.garageCertificateRecordId);
+            if (!record) return row;
+            const values = [...row.values]; values[14] = displayMoney(record.unit_fee_amount); values[15] = displayMoney(record.unit_fee_amount);
+            return { ...row, sourceContractId: record.lease_contract_id, values };
+          }));
+          return nextRows.length ? [{ ...entry, rows: nextRows }] : [];
+        }) } : null;
+        if (nextSheet) await saveInvoiceSheet(supabase, asset.asset_id, Number(garageDraft.issued_on.slice(0, 4)), Number(garageDraft.issued_on.slice(5, 7)), nextSheet);
+        if (removedIds.length) { const deleted = await supabase.from('garage_certificate_records').delete().in('id', removedIds); if (deleted.error) throw deleted.error; }
         for (const record of payload) {
           const { error: updateError } = await supabase.from('garage_certificate_records').update({
             issued_on: record.issued_on, building_name: record.building_name, tenant_name: record.tenant_name,
             contact_name: record.contact_name, phone_number: record.phone_number, parking_number: record.parking_number,
-            vehicle_information: record.vehicle_information, notes: record.notes,
+            lease_contract_id: record.lease_contract_id, vehicle_information: record.vehicle_information, unit_fee_amount: record.unit_fee_amount, billing_amount: record.billing_amount, notes: record.notes,
           }).eq('id', record.id);
           if (updateError) throw new Error(`発行記録を更新できませんでした: ${updateError.message}`);
         }
@@ -604,10 +673,10 @@ export function AdminOperationalRecordsPage({ kind, userId, userName }: { kind: 
       <div className="operational-garage-items">
         <div className="operational-garage-items-heading"><h3>駐車場契約と車両情報</h3>{!editingGarageRows && <button type="button" onClick={() => setGarageDraft({ ...garageDraft, items: [...garageDraft.items, emptyGarageItem()] })}>＋ 枠を追加</button>}</div>
         {garageDraft.items.map((item) => <div className="operational-garage-row" key={item.id}>
-          <label>駐車場契約<select value={item.contractKey} required disabled={!garageDraft.tenant_id || garageContractsLoading || Boolean(editingGarageRows)} onChange={(event) => { const selected = selectedTenantContracts.find((candidate) => contractKey(candidate) === event.target.value); updateGarageItem(item.id, { contractKey: event.target.value, vehicle_model: selected?.vehicle_model || '', registration_number: selected?.registration_number || '' }); }}><option value="">{garageContractsLoading ? '契約を読み込み中…' : garageDraft.tenant_id ? '枠を選択してください' : garageDraft.asset_id ? 'テナントを選択してください' : 'ビルを選択してください'}</option>{[...new Set(selectedTenantContracts.map((candidate) => candidate.parking_type_name))].map((type) => <optgroup key={type} label={type}>{selectedTenantContracts.filter((candidate) => candidate.parking_type_name === type).map((candidate) => <option key={contractKey(candidate)} value={contractKey(candidate)} disabled={garageDraft.items.some((other) => other.id !== item.id && other.contractKey === contractKey(candidate))}>{candidate.space_number}</option>)}</optgroup>)}</select></label>
+          <label>駐車場契約<select value={item.contractKey} required disabled={!garageDraft.tenant_id || garageContractsLoading} onChange={(event) => { const selected = selectedTenantContracts.find((candidate) => contractKey(candidate) === event.target.value); updateGarageItem(item.id, { contractKey: event.target.value, vehicle_model: selected?.vehicle_model || '', registration_number: selected?.registration_number || '' }); }}><option value="">{garageContractsLoading ? '契約を読み込み中…' : garageDraft.tenant_id ? '枠を選択してください' : garageDraft.asset_id ? 'テナントを選択してください' : 'ビルを選択してください'}</option>{[...new Set(selectedTenantContracts.map((candidate) => candidate.parking_type_name))].map((type) => <optgroup key={type} label={type}>{selectedTenantContracts.filter((candidate) => candidate.parking_type_name === type).map((candidate) => <option key={contractKey(candidate)} value={contractKey(candidate)} disabled={garageDraft.items.some((other) => other.id !== item.id && other.contractKey === contractKey(candidate))}>{candidate.space_number}</option>)}</optgroup>)}</select></label>
           <label>車種<input value={item.vehicle_model} onChange={(event) => updateGarageItem(item.id, { vehicle_model: event.target.value })} /></label>
           <label>車両番号<input value={item.registration_number} onChange={(event) => updateGarageItem(item.id, { registration_number: event.target.value })} /></label>
-          {!editingGarageRows && garageDraft.items.length > 1 && <button type="button" className="operational-garage-remove" onClick={() => setGarageDraft({ ...garageDraft, items: garageDraft.items.filter((current) => current.id !== item.id) })}>削除</button>}
+          {(editingGarageRows || garageDraft.items.length > 1) && <button type="button" className="operational-garage-remove" onClick={() => setGarageDraft({ ...garageDraft, items: garageDraft.items.filter((current) => current.id !== item.id) })}>削除</button>}
         </div>)}
         {garageDraft.asset_id && garageDraft.issued_on && !garageContractsLoading && !garageContracts.length && <p>選択したビルには発行日から1カ月後までに有効な駐車場契約がありません。</p>}
         {garageDraft.tenant_id && !garageContractsLoading && garageContracts.length > 0 && !selectedTenantContracts.length && <p>選択したテナントには、現在または今後開始する駐車場契約がありません。</p>}
