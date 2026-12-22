@@ -209,12 +209,41 @@ export function MainContractEditor({ contract, asOfDate, rentTerms, onCancel, on
   const loadApprovalCandidates = async () => {
     if (!supabase) return;
     setApprovalsLoading(true);
-    const { data, error: approvalError } = await supabase.rpc('list_contract_approval_link_candidates_v3', {
-      p_lease_contract_id: contract.lease_contract_id,
-    });
+    const [candidateResult, linkedResult] = await Promise.all([
+      supabase.rpc('list_contract_approval_link_candidates_v3', {
+        p_lease_contract_id: contract.lease_contract_id,
+      }),
+      supabase.from('workflow_contract_link')
+        .select('lease_contract_unit_id, target_scope, link_role, link_source, appsuite_record:appsuite_record(appsuite_record_id, app_id, data_id, ringi_number, workflow_type, approval_status, property_name, tenant_name, source_updated_at)')
+        .eq('lease_contract_id', contract.lease_contract_id),
+    ]);
     setApprovalsLoading(false);
+    const approvalError = candidateResult.error ?? linkedResult.error;
     if (approvalError) { setError(`稟議候補を取得できませんでした: ${approvalError.message}`); return; }
-    const candidates = (data ?? []) as ApprovalCandidate[];
+    const candidateById = new Map(((candidateResult.data ?? []) as ApprovalCandidate[]).map((candidate) => [candidate.appsuite_record_id, candidate]));
+    type LinkedRecord = Pick<ApprovalCandidate, 'appsuite_record_id' | 'app_id' | 'data_id' | 'ringi_number' | 'workflow_type' | 'approval_status' | 'property_name' | 'tenant_name' | 'source_updated_at'>;
+    type LinkedRow = { lease_contract_unit_id: string | null; target_scope: string; link_role: string; link_source: string; appsuite_record: LinkedRecord | LinkedRecord[] | null };
+    for (const row of (linkedResult.data ?? []) as unknown as LinkedRow[]) {
+      const record = Array.isArray(row.appsuite_record) ? row.appsuite_record[0] : row.appsuite_record;
+      if (!record) continue;
+      const locked = !(row.link_role === 'related' && row.link_source === 'manual' && row.target_scope === 'contract' && row.lease_contract_unit_id == null);
+      const current = candidateById.get(record.appsuite_record_id);
+      if (current) {
+        candidateById.set(record.appsuite_record_id, { ...current, is_linked: true, link_locked: current.link_locked || locked });
+      } else {
+        candidateById.set(record.appsuite_record_id, {
+          ...record,
+          approval_kind: null,
+          approval_floor_label: null,
+          approval_unit_label: null,
+          approval_space_type: null,
+          floor_match: null,
+          is_linked: true,
+          link_locked: locked,
+        });
+      }
+    }
+    const candidates = [...candidateById.values()];
     const linkedIds = candidates.filter((candidate) => candidate.is_linked).map((candidate) => candidate.appsuite_record_id);
     setApprovalCandidates(candidates);
     setSelectedApprovalIds(linkedIds);

@@ -81,6 +81,11 @@ const editableFields = [
   ['deposit_amount', '保証金・敷金'], ['security_deposit_amount', '敷金'], ['key_money_amount', '礼金'],
   ['renewal_fee_amount', '更新料'], ['lease_start_date', '契約開始日'], ['lease_end_date', '契約終了日'],
 ] as const;
+const contractOperationFields = [
+  ['tenant_id', '契約者'], ['contract_type', '契約種別'], ['contract_start_date', '契約開始日'],
+  ['contract_end_date', '契約終了日'], ['renewal_terms', '更新条件'], ['payment_terms', '支払条件'], ['notes', '備考'],
+] as const;
+const contractOperationFieldLabels: Record<string, string> = Object.fromEntries(contractOperationFields);
 const statusLabel: Record<string, string> = { open: '要確認', in_review: '確認中', on_hold: '保留', resolved: '確認済み（確定待ち）', applied: '確定済み', excluded: '対象外' };
 const sourceLabels: Record<string, string> = { floor: '階', unit: '取込元の区画表記', tenant_name: '取込元のテナント名', tenant_code: '取込元の請求コード', discriminator: '仮識別子' };
 const formatDate = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
@@ -643,6 +648,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const sourceTenant = guessSourceTenantName(request.source_payload);
   const sortedContracts = useMemo(() => [...contracts].sort((a, b) => (a.tenant?.tenant_name ?? '').localeCompare(b.tenant?.tenant_name ?? '', 'ja-JP')), [contracts]);
   const contractFilter = useTextFilter(sortedContracts, sourceTenant, (c) => `${c.tenant?.tenant_name ?? ''} ${c.contract_type ?? ''}`);
+  const tenantOperationFilter = useTextFilter(tenants, '', (tenant) => `${tenant.tenant_name} ${tenant.external_tenant_code ?? ''}`);
   const propertyNameById = useMemo(() => new Map(properties.map((p) => [p.asset_id, p.asset_name])), [properties]);
   const activeUnits = useMemo(() => units.filter((unit) => unit.is_active), [units]);
   const unitFilter = useTextFilter(activeUnits, sourceProperty, (u) => `${propertyNameById.get(u.property_id) ?? ''} ${u.floor_label ?? ''} ${u.unit_code} ${u.unit_name ?? ''}`);
@@ -675,6 +681,12 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const [cancelMode, setCancelMode] = useState<'source_only' | 'create_contract_follow_up'>((request.proposed_payload.mode as 'source_only' | 'create_contract_follow_up') ?? 'source_only');
   const [cancelNote, setCancelNote] = useState(String(request.proposed_payload.note ?? ''));
   const [directTargetUnits, setDirectTargetUnits] = useState<ContractUnitOption[]>([]);
+  const operationLabel = (operation: ContractOperation) => operation.field_name
+    ? contractOperationFieldLabels[operation.field_name] ?? operation.field_name
+    : operation.entity_id ?? operation.unit_id ?? operation.action;
+  const operationValueLabel = (operation: ContractOperation) => operation.field_name === 'tenant_id'
+    ? tenants.find((tenant) => tenant.tenant_id === String(operation.value))?.tenant_name ?? String(operation.value)
+    : prettyValue(operation.value);
 
   const targetContractUnits = (directTargetUnits.length ? directTargetUnits : contractUnits).filter((unit) =>
     unit.lease_contract_id === targetContractId || unit.contract?.lease_contract_id === targetContractId,
@@ -809,7 +821,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   </section>;
 
   if (request.request_type === 'contract_update' || request.request_type === 'contract_cancellation_review') return <section className="change-card">
-    <h4>契約変更を目視確認して入力</h4><p>申請原文は自動解釈しません。対象と変更値を1件ずつ登録します。</p>
+    <h4>契約変更を目視確認して入力</h4><p>申請原文は自動解釈しません。対象と変更値を1件ずつ登録します。契約者を変更する場合、承継の詳細は稟議を参照するか備考に記載してください。</p>
     <ChecklistBox items={['原文の変更内容を確認します。', '対象契約と変更項目を1件ずつ、契約書原本と照合しながら入力します。', '本システムに対象項目がない場合は理由を記録します。']} />
     <label>対象契約
       <input value={contractFilter.query} onChange={(e) => contractFilter.setQuery(e.target.value)} placeholder="テナント名で絞り込み" />
@@ -828,12 +840,21 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
           {unitFilter.filtered.map((unit) => <option key={unit.unit_id} value={unit.unit_id}>{propertyNameById.get(unit.property_id) ?? '物件未設定'}｜{unit.floor_label ?? '階未設定'}｜{unit.unit_code}</option>)}
         </select>
       </label> : <label>契約区画<select value={operationTarget} onChange={(e) => setOperationTarget(e.target.value)}><option value="">選択してください</option>{targetContractUnits.map((unit) => <option key={unit.lease_contract_unit_id} value={unit.lease_contract_unit_id}>{contractUnitLabel(unit)}</option>)}</select></label>}
-      {(operationKind === 'contract' || operationKind === 'unit') && <label>項目<select value={operationField} onChange={(e) => setOperationField(e.target.value)}>{operationKind === 'contract' ? [['contract_type', '契約種別'], ['contract_start_date', '契約開始日'], ['contract_end_date', '契約終了日'], ['renewal_terms', '更新条件'], ['payment_terms', '支払条件'], ['notes', '備考']].map(([value, label]) => <option value={value} key={value}>{label}</option>) : editableFields.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>}
-      <label>{operationKind === 'unlink' ? '解除効力発生日' : operationKind === 'link' ? '利用開始日' : '反映予定値'}<input inputMode={operationKind === 'unit' && numericContractFields.includes(operationField) ? 'decimal' : undefined} value={operationValue} onChange={(e) => setOperationValue(e.target.value)} onBlur={() => { if (operationKind === 'unit' && numericContractFields.includes(operationField)) setOperationValue(formatNumericInput(operationValue)); }} /></label><button className="secondary-button" onClick={addOperation}>変更を追加</button>
+      {(operationKind === 'contract' || operationKind === 'unit') && <label>項目<select value={operationField} onChange={(e) => { setOperationField(e.target.value); setOperationValue(''); tenantOperationFilter.setQuery(''); }}>{operationKind === 'contract' ? contractOperationFields.map(([value, label]) => <option value={value} key={value}>{label}</option>) : editableFields.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>}
+      {operationKind === 'contract' && operationField === 'tenant_id' ? <label>変更後の契約者
+        <input value={tenantOperationFilter.query} onChange={(e) => tenantOperationFilter.setQuery(e.target.value)} placeholder="契約者名・請求コードで検索" />
+        <select value={operationValue} onChange={(e) => setOperationValue(e.target.value)}>
+          <option value="">契約者を選択してください</option>
+          {operationValue && !tenantOperationFilter.filtered.some((tenant) => tenant.tenant_id === operationValue) && (() => { const selectedTenant = tenants.find((tenant) => tenant.tenant_id === operationValue); return selectedTenant ? <option value={selectedTenant.tenant_id}>{selectedTenant.tenant_name}（{selectedTenant.external_tenant_code || 'コード未設定'}・選択中）</option> : null; })()}
+          {tenantOperationFilter.filtered.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}（{tenant.external_tenant_code || 'コード未設定'}）</option>)}
+        </select>
+      </label> : <label>{operationKind === 'unlink' ? '解除効力発生日' : operationKind === 'link' ? '利用開始日' : '反映予定値'}<input inputMode={operationKind === 'unit' && numericContractFields.includes(operationField) ? 'decimal' : undefined} value={operationValue} onChange={(e) => setOperationValue(e.target.value)} onBlur={() => { if (operationKind === 'unit' && numericContractFields.includes(operationField)) setOperationValue(formatNumericInput(operationValue)); }} /></label>}
+      {operationKind === 'contract' && operationField === 'tenant_id' && <p className="muted">契約者は選択した名義に置き換わります。承継の詳細は関連稟議を参照するか、備考に記載してください。</p>}
+      <button className="secondary-button" onClick={addOperation}>変更を追加</button>
     </div>
     {operationKind === 'unit' && ['monthly_rent_amount', 'monthly_common_charge_amount'].includes(operationField) && <label>適用開始日<input type="date" value={operationEffectiveDate} onChange={(e) => setOperationEffectiveDate(e.target.value)} /></label>}
-    <ChangeSummary rows={operations.map((op) => ({ label: op.field_name ?? op.entity_id ?? op.unit_id ?? op.action, before: op.action, after: `${prettyValue(op.value)}${op.effective_date ? `（適用開始日：${op.effective_date}）` : ''}` }))} />
-    <ol>{operations.map((operation, index) => <li key={`${operation.action}-${index}`}>{operation.action}｜{operation.field_name ?? operation.entity_id ?? operation.unit_id}｜{prettyValue(operation.value)}{operation.effective_date ? `（適用開始日：${operation.effective_date}）` : ''} <button className="text-button" onClick={() => setOperations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>削除</button></li>)}</ol>
+    <ChangeSummary rows={operations.map((op) => ({ label: operationLabel(op), before: op.action, after: `${operationValueLabel(op)}${op.effective_date ? `（適用開始日：${op.effective_date}）` : ''}` }))} />
+    <ol>{operations.map((operation, index) => <li key={`${operation.action}-${index}`}>{operation.action}｜{operationLabel(operation)}｜{operationValueLabel(operation)}{operation.effective_date ? `（適用開始日：${operation.effective_date}）` : ''} <button className="text-button" onClick={() => setOperations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>削除</button></li>)}</ol>
     <label>本システムに対象項目がない場合の理由<textarea value={noSystemReason} onChange={(e) => setNoSystemReason(e.target.value)} placeholder="例：連帯保証人は本システムの管理対象外。契約原本側で確認済み。" /></label>
     <ActionButton className="secondary-button" onClick={() => void saveUpdate()} disabled={working} label="目視確認結果を保存" hint="入力内容を保存します。正本データはまだ変更されません。" />
   </section>;
