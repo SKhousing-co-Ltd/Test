@@ -1476,22 +1476,6 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     if (statusError) { setError(`状態を更新できませんでした: ${statusError.message}`); return; }
     setMessage(status === 'on_hold' ? '保留にしました。' : '対象外にしました。'); await loadRequests();
   };
-  const completeContractCreateWithoutLink = async () => {
-    if (!selected || !supabase || selected.request_type !== 'contract_create') return;
-    const note = window.prompt('契約を作成せず完了する理由を入力してください。');
-    if (note === null || !note.trim()) return;
-    if (!window.confirm('契約を作成せず、稟議を「紐づけ不要」として完了します。よろしいですか？')) return;
-    setWorking(true); setError('');
-    const { error: completeError } = await supabase.rpc('complete_contract_create_without_link', {
-      p_change_request_id: selected.change_request_id,
-      p_expected_row_version: selected.row_version,
-      p_note: note.trim(),
-    });
-    setWorking(false);
-    if (completeError) { setError(`契約を作成せず完了できませんでした: ${completeError.message}`); return; }
-    setMessage('契約を作成せず完了し、稟議を「紐づけ不要」として記録しました。');
-    await loadRequests();
-  };
   const updateItem = async () => {
     if (!selected || !supabase || !itemUnitId || !itemValue.trim()) { setError('対象区画・項目・反映予定の値を入力してください。'); return; }
     const existing = selected.items?.find((item) => item.field_name === itemField && item.entity_id === itemUnitId) ?? selected.items?.find((item) => !item.field_name && item.validation_status !== 'valid');
@@ -1737,9 +1721,6 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
             <ActionButton className="primary-button" onClick={() => void completeLinkedContract()} disabled={working || verifiedLinkIds.length !== workflowLinks.length || ['tenant', 'property', 'unit', 'period'].some((field) => !confirmedFields[field]) || !reconciliationNote.trim()} label={working ? '処理中…' : '既存契約との照合を確定して完了'} hint="照合結果と全リンクを記録し、対応依頼とAppSuiteの処理を完了します。" />
           </>}
         </section>}
-        {selected.request_type === 'contract_create' && (editable || canApplyResolved) && !selected.lease_contract_id && !isLinkedContractCreate && !isContractCreateLinkLoading && <footer className="change-actions">
-          <ActionButton className="secondary-button" onClick={() => void completeContractCreateWithoutLink()} disabled={working} label="契約を作成せず完了" hint="理由を記録し、対応依頼を対象外にして、稟議棚卸しを「紐づけ不要」にします。契約は作成しません。" />
-        </footer>}
         {isParkingFeeRequest ? <ParkingFeeRequestEditor key={`${selected.change_request_id}-${selected.row_version}`} request={selected} contractUnits={contractUnits} role={role} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} onHold={() => setStatus('on_hold')} /> : null}
         {isTenantPaymentImport && <GlobalPaymentImportPage key={selected.change_request_id} canEdit={editable} initialJournalMonth={String(selected.source_payload.journal_month ?? '')} onImported={() => { setMessage('仕訳日記帳を取り込み、対応依頼を完了しました。'); void loadRequests(); }} />}
         {isContractDeadlineRequest && editable ? <ContractDeadlineRequestEditor key={`${selected.change_request_id}-${selected.row_version}-${selectedContract?.row_version ?? 'loading'}-${contractUnits.length}`} request={selected} contract={selectedContract} contractUnits={contractUnits} role={role} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} onHold={() => setStatus('on_hold')} /> : null}
