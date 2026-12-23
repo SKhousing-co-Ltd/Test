@@ -204,7 +204,7 @@ export function ChangeRequestWorkbenchPreviewPage({ role, selectedPropertyId, on
     const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, row_version, updated_at, assigned_to, appsuite_code, classification_category, lease_contract_id, source_appsuite_record_id, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status, is_cancelled, property_name, tenant_name), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value)';
     let activeQuery = supabase.from('change_request').select(selectFields).in('status', ACTIVE);
     let completedQuery = supabase.from('change_request').select(selectFields).in('status', COMPLETED);
-    if (role === 'user') {
+    if (role !== 'admin') {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { setError('ログイン利用者を確認できません。'); setLoading(false); return; }
       activeQuery = activeQuery.or(`assigned_to.eq.${user.id},and(request_type.eq.contract_term_type_confirmation,assigned_to.is.null)`);

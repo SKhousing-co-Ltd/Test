@@ -20,7 +20,7 @@ type ChangeRequest = {
   items?: ChangeRequestItem[]; comments?: ChangeRequestComment[]; action_logs?: ChangeRequestActionLog[]; source_revisions?: SourceRevision[];
   source_record?: AppSuiteRecordRef | null;
 };
-type AccountRole = 'admin' | 'user';
+type AccountRole = 'admin' | 'user' | 'viewer';
 type PropertyOption = { asset_id: string; asset_name: string; is_rent_roll_visible: boolean };
 type TenantOption = { tenant_id: string; tenant_name: string; external_tenant_code: string | null };
 type UnitOption = { unit_id: string; property_id: string; unit_code: string; unit_name: string | null; floor_label: string | null; unit_type: string | null; is_active: boolean };
@@ -940,9 +940,9 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     const { data: { user } } = await client.auth.getUser();
     const activeUserId = user?.id ?? null;
     setCurrentUserId(activeUserId);
-    if (role === 'user' && !activeUserId) { setLoading(false); setError('ログイン利用者を確認できません。再度ログインしてください。'); return; }
+    if (role !== 'admin' && !activeUserId) { setLoading(false); setError('ログイン利用者を確認できません。再度ログインしてください。'); return; }
     let visibleAssigneeIds = activeUserId ? [activeUserId] : [];
-    if (role === 'user') {
+    if (role !== 'admin') {
       const { data: departmentAssignees, error: departmentAssigneeError } = await client.rpc('current_account_department_user_ids');
       if (departmentAssigneeError) {
         setLoading(false);
@@ -957,7 +957,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, source_appsuite_record_id, target_appsuite_record_id, lease_contract_id, row_version, updated_at, assigned_to, appsuite_code, classification_category, source_change_pending, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value, validation_status, validation_message, import_issue:rent_roll_import_issue(source_file_name, source_sheet_name, source_row_number)), comments:change_request_comment(change_request_comment_id, body, created_at), action_logs:change_request_action_log(change_request_action_log_id, action_type, previous_status, next_status, details, performed_by, created_at), source_revisions:change_request_source_revision(change_request_source_revision_id, previous_payload, next_payload, created_at, acknowledged_at)';
     const loadStatusRows = (statuses: string[]) => fetchAllPages<ChangeRequest>((from, to) => {
       let query = client.from('change_request').select(selectFields).in('status', statuses);
-      if (role === 'user') query = query.in('assigned_to', visibleAssigneeIds);
+      if (role !== 'admin') query = query.in('assigned_to', visibleAssigneeIds);
       return query.order('change_request_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<ChangeRequest>>;
     });
     const activeResult = await loadStatusRows([...ACTIVE_REQUEST_STATUSES]);
@@ -968,7 +968,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         .in('status', statuses).eq('source_type', 'desknets')
         .eq('source_record.president_approval_status', '社長決裁済')
         .not('source_record.ringi_number', 'is', null).neq('source_record.ringi_number', '');
-      if (role === 'user') {
+      if (role !== 'admin') {
         otherQuery = otherQuery.in('assigned_to', visibleAssigneeIds);
         appsuiteQuery = appsuiteQuery.in('assigned_to', visibleAssigneeIds);
       }
