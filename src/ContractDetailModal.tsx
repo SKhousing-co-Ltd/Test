@@ -86,6 +86,15 @@ type RentChangeLog = {
   changed_at: string;
 };
 
+type ParkingFeeTerm = {
+  parking_fee_history_id: string;
+  parking_scope: 'internal' | 'external';
+  main_lease_contract_unit_id: string | null;
+  monthly_parking_fee: number;
+  effective_from: string;
+  effective_to: string | null;
+};
+
 type RelatedContract = {
   lease_contract_unit_id: string;
   lease_contract_id: string;
@@ -114,6 +123,7 @@ type LinkedApproval = {
   data_id: string;
   ringi_number: string | null;
   workflow_type: string | null;
+  processing_type: string | null;
   approval_status: string | null;
   source_updated_at: string | null;
   confirmed_at: string | null;
@@ -166,6 +176,20 @@ function displayDate(value: string | null): string {
 
 export function money(value: number | null | undefined): string {
   return value == null ? '—' : currency.format(Number(value));
+}
+
+function approvalTypeLabel(processingType: string | null, workflowType: string | null): string {
+  const labels: Record<string, string> = {
+    contract_create: '新規契約',
+    contract_update: '契約変更',
+    contract_terminate: '解約',
+    approval_cancel: '稟議取消',
+  };
+  return (processingType && labels[processingType]) || workflowType || '—';
+}
+
+function isParkingFeeUnitType(value: string): boolean {
+  return value === 'parking' || value === 'bicycle_parking';
 }
 
 export function leaseTermLabel(value: ContractDetail['lease_term_type']): string {
@@ -233,6 +257,7 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
   const navigate = useNavigate();
   const [detail, setDetail] = useState<ContractDetailResponse | null>(null);
   const [rentTerms, setRentTerms] = useState<LeaseContractUnitTerm[]>([]);
+  const [parkingFeeTerms, setParkingFeeTerms] = useState<ParkingFeeTerm[]>([]);
   const [rentChangeLogs, setRentChangeLogs] = useState<RentChangeLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -277,11 +302,20 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
         if (cancelled()) return;
         if (termResult.error) setError(`賃料履歴を取得できませんでした: ${termResult.error.message}`);
         else setRentTerms((termResult.data ?? []) as LeaseContractUnitTerm[]);
+        if (isParkingFeeUnitType((data as ContractDetailResponse).contract.unit_type)) {
+          const { data: feeRows, error: feeError } = await supabase.from('parking_fee_history')
+            .select('parking_fee_history_id, parking_scope, main_lease_contract_unit_id, monthly_parking_fee, effective_from, effective_to')
+            .eq('parking_lease_contract_unit_id', leaseContractUnitId)
+            .order('effective_from');
+          if (cancelled()) return;
+          if (feeError) setError(`駐車料履歴を取得できませんでした: ${feeError.message}`);
+          else setParkingFeeTerms((feeRows ?? []) as ParkingFeeTerm[]);
+        } else setParkingFeeTerms([]);
         if (changeLogResult.error) setError(`賃料変更履歴を取得できませんでした: ${changeLogResult.error.message}`);
         else setRentChangeLogs((changeLogResult.data ?? []) as RentChangeLog[]);
         const loadedDetail = data as ContractDetailResponse;
         const contractId = loadedDetail.contract.lease_contract_id;
-        if ((loadedDetail.contract.unit_type === 'parking' && capabilities.canEditParkingContract) || (loadedDetail.contract.unit_type !== 'parking' && capabilities.canEditContract)) {
+        if ((isParkingFeeUnitType(loadedDetail.contract.unit_type) && capabilities.canEditParkingContract) || (!isParkingFeeUnitType(loadedDetail.contract.unit_type) && capabilities.canEditContract)) {
           const { data: mergeRows, error: mergeError } = await supabase.rpc('list_contract_unit_merge_candidates', { p_target_lease_contract_id: contractId });
           if (!mergeError) setMergeCandidates((mergeRows ?? []) as ContractUnitMergeCandidate[]);
         } else setMergeCandidates([]);
@@ -298,10 +332,16 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
           setApprovalError(`紐づいている稟議を取得できませんでした: ${linkError.message}`);
           setLinkedApprovals([]);
         } else {
+          const linkedRecords = (linkRows ?? []).map((row) => one(row.appsuite_record) as Omit<LinkedApproval, 'confirmed_at' | 'target_label' | 'processing_type'> | null).filter((record): record is Omit<LinkedApproval, 'confirmed_at' | 'target_label' | 'processing_type'> => Boolean(record));
+          const appIds = [...new Set(linkedRecords.map((record) => record.app_id))];
+          const { data: appRows } = appIds.length
+            ? await supabase.from('appsuite_application').select('app_id, processing_type').in('app_id', appIds)
+            : { data: [] };
+          const processingTypeByAppId = new Map((appRows ?? []).map((app) => [app.app_id, app.processing_type]));
           const unique = new Map<string, LinkedApproval>();
           for (const row of linkRows ?? []) {
-            const record = one(row.appsuite_record) as Omit<LinkedApproval, 'confirmed_at' | 'target_label'> | null;
-            if (record && !unique.has(record.appsuite_record_id)) unique.set(record.appsuite_record_id, { ...record, confirmed_at: row.confirmed_at, target_label: row.lease_contract_id === contractId ? 'この契約' : relatedContractLabels.get(row.lease_contract_id) ?? '関連契約' });
+            const record = one(row.appsuite_record) as Omit<LinkedApproval, 'confirmed_at' | 'target_label' | 'processing_type'> | null;
+            if (record && !unique.has(record.appsuite_record_id)) unique.set(record.appsuite_record_id, { ...record, processing_type: processingTypeByAppId.get(record.app_id) ?? null, confirmed_at: row.confirmed_at, target_label: row.lease_contract_id === contractId ? 'この契約' : relatedContractLabels.get(row.lease_contract_id) ?? '関連契約' });
           }
           setLinkedApprovals([...unique.values()]);
         }
@@ -354,6 +394,10 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
   const displayedCommonCharge = selectedRentTerm
     ? selectedRentTerm.monthly_common_charge_amount
     : contract?.monthly_common_charge_amount;
+  const isParkingContract = contract ? isParkingFeeUnitType(contract.unit_type) : false;
+  const selectedParkingFee = parkingFeeTerms.find((term) =>
+    term.effective_from <= asOfDate && (!term.effective_to || term.effective_to >= asOfDate),
+  );
   return <Dialog title="契約詳細" onClose={onClose} className="contract-detail-dialog">
     {loading && <p className="contract-detail-loading">契約情報を読み込んでいます。</p>}
     {error && <div className="contract-detail-error"><p>{error}</p><button type="button" className="secondary-button" onClick={onClose}>閉じる</button></div>}
@@ -361,8 +405,8 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
       {editing ? <MainContractEditor contract={contract} asOfDate={asOfDate} rentTerms={rentTerms} onCancel={() => setEditing(false)} onApplied={async () => { setEditing(false); await load(); onChanged?.(); }} /> : <>
       <section className="contract-detail-summary">
         <header>
-          <div><p className="section-kicker">{contract.unit_type === 'parking' ? 'PARKING CONTRACT' : 'MAIN CONTRACT'}</p><h3>{contract.tenant_name}</h3><p>{contract.property_name}｜{contract.floor_label || '階未設定'}｜{contract.unit_name || contract.unit_code}</p></div>
-          <div className="contract-detail-badges"><span className={`contract-detail-status ${contract.contract_status}`}>{statusLabels[contract.contract_status] ?? contract.contract_status}</span>{capabilities.canEditContract && contract.unit_type !== 'parking' && contract.lease_term_type == null && <button type="button" className="secondary-button compact" onClick={() => navigate(`/change-requests-preview?contract=${encodeURIComponent(contract.lease_contract_id)}`)}>形態未確認を対応</button>}{capabilities.canEditContract && contract.unit_type !== 'parking' ? <button type="button" className="primary-button compact" onClick={() => setEditing(true)}>契約を編集</button> : capabilities.canEditParkingContract && contract.unit_type === 'parking' ? <button type="button" className="primary-button compact" disabled={parkingEditorLoading} onClick={() => void openParkingEditor()}>{parkingEditorLoading ? '読み込み中…' : '駐車場詳細を編集'}</button> : <span className="contract-view-only">閲覧専用</span>}</div>
+          <div><p className="section-kicker">{isParkingContract ? 'PARKING CONTRACT' : 'MAIN CONTRACT'}</p><h3>{contract.tenant_name}</h3><p>{contract.property_name}｜{contract.floor_label || '階未設定'}｜{contract.unit_name || contract.unit_code}</p></div>
+          <div className="contract-detail-badges"><span className={`contract-detail-status ${contract.contract_status}`}>{statusLabels[contract.contract_status] ?? contract.contract_status}</span>{capabilities.canEditContract && !isParkingContract && contract.lease_term_type == null && <button type="button" className="secondary-button compact" onClick={() => navigate(`/change-requests-preview?contract=${encodeURIComponent(contract.lease_contract_id)}`)}>形態未確認を対応</button>}{capabilities.canEditContract && !isParkingContract ? <button type="button" className="primary-button compact" onClick={() => setEditing(true)}>契約を編集</button> : capabilities.canEditParkingContract && isParkingContract ? <button type="button" className="primary-button compact" disabled={parkingEditorLoading} onClick={() => void openParkingEditor()}>{parkingEditorLoading ? '読み込み中…' : '駐車場詳細を編集'}</button> : <span className="contract-view-only">閲覧専用</span>}</div>
         </header>
         <div className="contract-detail-grid">
           <Field label="物件" value={contract.property_name} />
@@ -374,9 +418,15 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
           <Field label="再契約元" value={contract.renewed_from_contract_id || '—'} />
           <Field label="面積" value={contract.leased_area_sqm == null ? '—' : `${number.format(Number(contract.leased_area_sqm))} ㎡`} />
           <Field label="商品" value={productCategoryLabel[normalizeProductCategory(contract.unit_type)]} />
-          <Field label={`賃料（${displayDate(asOfDate)}現在）`} value={money(displayedRent)} />
-          <Field label="共益費" value={money(displayedCommonCharge)} />
-          <Field label="月額合計" value={money(Number(displayedRent ?? 0) + Number(displayedCommonCharge ?? 0))} />
+          {isParkingContract ? <>
+            <Field label={`月額駐車料（${displayDate(asOfDate)}現在）`} value={money(selectedParkingFee?.monthly_parking_fee)} />
+            <Field label="駐車料区分" value={selectedParkingFee?.parking_scope === 'internal' ? '内部' : selectedParkingFee?.parking_scope === 'external' ? '外部' : '—'} />
+            <Field label="駐車料適用期間" value={selectedParkingFee ? `${displayDate(selectedParkingFee.effective_from)} ～ ${displayDate(selectedParkingFee.effective_to)}` : '—'} />
+          </> : <>
+            <Field label={`賃料（${displayDate(asOfDate)}現在）`} value={money(displayedRent)} />
+            <Field label="共益費" value={money(displayedCommonCharge)} />
+            <Field label="月額合計" value={money(Number(displayedRent ?? 0) + Number(displayedCommonCharge ?? 0))} />
+          </>}
           <Field label="敷金" value={money(contract.deposit_amount)} />
           <Field label="保証金" value={money(contract.security_deposit_amount)} />
           <Field label="礼金" value={money(contract.key_money_amount)} />
@@ -389,7 +439,18 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
         </div>
       </section>
 
-      <section className="contract-rent-history">
+      {isParkingContract ? <section className="contract-rent-history">
+        <div className="contract-detail-section-heading"><div><h3>駐車料履歴</h3><p>この駐車場・駐輪場契約区画自身に設定された料金です。基準日時点の条件を上に表示しています。</p></div></div>
+        {parkingFeeTerms.length === 0 ? <p className="contract-detail-empty">駐車料履歴はありません。</p> : <div className="contract-detail-table-wrap"><table className="contract-detail-table">
+          <thead><tr><th>適用期間</th><th>月額駐車料</th><th>内外</th><th>主契約への紐づけ</th></tr></thead>
+          <tbody>{parkingFeeTerms.map((term) => <tr key={term.parking_fee_history_id} className={term.effective_from <= asOfDate && (!term.effective_to || term.effective_to >= asOfDate) ? 'current' : ''}>
+            <td>{displayDate(term.effective_from)} ～ {displayDate(term.effective_to)}</td>
+            <td className="numeric">{money(term.monthly_parking_fee)}</td>
+            <td>{term.parking_scope === 'internal' ? '内部' : '外部'}</td>
+            <td>{term.parking_scope === 'internal' ? term.main_lease_contract_unit_id ? 'あり' : '未設定' : '対象外'}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      </section> : <section className="contract-rent-history">
         <div className="contract-detail-section-heading"><div><h3>賃料履歴・段階賃料</h3><p>適用開始日ごとの賃料と共益費です。次の適用開始日の前日まで有効です。</p></div></div>
         {rentTerms.length === 0 ? <p className="contract-detail-empty">賃料履歴はありません。</p> : <div className="contract-detail-table-wrap"><table className="contract-detail-table">
           <thead><tr><th>適用期間</th><th>月額賃料</th><th>月額共益費</th><th>合計</th></tr></thead>
@@ -405,7 +466,7 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
           <span>{entry.before_values ? `${money(entry.before_values.monthly_rent_amount)} / ${money(entry.before_values.monthly_common_charge_amount)}` : '—'} → {entry.after_values ? `${money(entry.after_values.monthly_rent_amount)} / ${money(entry.after_values.monthly_common_charge_amount)}` : '取消'}</span>
           <small>{entry.reason}（{new Date(entry.changed_at).toLocaleString('ja-JP')}）</small>
         </li>)}</ul></div>}
-      </section>
+      </section>}
 
       <section>
         <div className="contract-detail-section-heading"><div><h3>紐づいている稟議</h3><p>契約業務フローまたは運用開始前の紐づけ作業で、この契約に関連付けた決裁済み稟議です。</p></div></div>
@@ -413,7 +474,7 @@ export function ContractDetailModal({ leaseContractUnitId, asOfDate, capabilitie
           <thead><tr><th>稟議番号</th><th>対象</th><th>稟議種別</th><th>決裁状況</th><th>稟議更新日</th><th>紐づけ日時</th></tr></thead>
           <tbody>{linkedApprovals.map((approval) => {
             const url = appsuiteRecordUrl(approval.app_id, approval.data_id);
-            return <tr key={approval.appsuite_record_id}><td><a href={url} target="_blank" rel="noreferrer" onClick={(event) => openAppsuiteRecord(event, url)}>{approval.ringi_number || approval.data_id}</a><small>AppSuite ID: {approval.data_id}</small></td><td><span className="contract-approval-target">{approval.target_label}</span></td><td>{approval.workflow_type || '—'}</td><td>{approval.approval_status || '—'}</td><td>{approval.source_updated_at ? new Date(approval.source_updated_at).toLocaleString('ja-JP') : '—'}</td><td>{approval.confirmed_at ? new Date(approval.confirmed_at).toLocaleString('ja-JP') : '—'}</td></tr>;
+            return <tr key={approval.appsuite_record_id}><td><a href={url} target="_blank" rel="noreferrer" onClick={(event) => openAppsuiteRecord(event, url)}>{approval.ringi_number || approval.data_id}</a><small>AppSuite ID: {approval.data_id}</small></td><td><span className="contract-approval-target">{approval.target_label}</span></td><td>{approvalTypeLabel(approval.processing_type, approval.workflow_type)}</td><td>{approval.approval_status || '—'}</td><td>{approval.source_updated_at ? new Date(approval.source_updated_at).toLocaleString('ja-JP') : '—'}</td><td>{approval.confirmed_at ? new Date(approval.confirmed_at).toLocaleString('ja-JP') : '—'}</td></tr>;
           })}</tbody>
         </table></div>}
       </section>
