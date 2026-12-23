@@ -1,4 +1,4 @@
-export type AccountRole = 'admin' | 'user';
+export type AccountRole = 'admin' | 'user' | 'viewer';
 
 export type ContractCapabilities = {
   canViewContract: boolean;
