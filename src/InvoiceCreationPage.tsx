@@ -68,6 +68,14 @@ const isNonMonthEndDueDate = (value: string) => {
 };
 
 function MultiSelectFilter({ label, options, selected, onChange }: { label: string; options: string[]; selected: Set<string> | null; onChange: (selected: Set<string> | null) => void }) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      if (detailsRef.current && !detailsRef.current.contains(event.target as Node)) detailsRef.current.open = false;
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, []);
   const allSelected = selected === null || (options.length > 0 && options.every((option) => selected.has(option)));
   const selectedCount = allSelected ? options.length : options.filter((option) => selected.has(option)).length;
   const summary = allSelected ? 'すべて' : selectedCount === 0 ? '選択なし' : `${selectedCount}件選択`;
@@ -76,7 +84,7 @@ function MultiSelectFilter({ label, options, selected, onChange }: { label: stri
     if (checked) next.add(option); else next.delete(option);
     onChange(next.size === options.length ? null : next);
   };
-  return <div className="invoice-multi-filter"><span>{label}</span><details><summary>{summary}</summary><div className="invoice-multi-filter-menu"><label><input type="checkbox" checked={allSelected} onChange={(event) => onChange(event.target.checked ? null : new Set())} /><strong>すべての項目</strong></label>{options.map((option) => <label key={option}><input type="checkbox" checked={allSelected || selected?.has(option) === true} onChange={(event) => toggleOption(option, event.target.checked)} /><span>{option}</span></label>)}</div></details></div>;
+  return <div className="invoice-multi-filter"><span>{label}</span><details ref={detailsRef}><summary>{summary}</summary><div className="invoice-multi-filter-menu"><label><input type="checkbox" checked={allSelected} onChange={(event) => onChange(event.target.checked ? null : new Set())} /><strong>すべての項目</strong></label>{options.map((option) => <label key={option}><input type="checkbox" checked={allSelected || selected?.has(option) === true} onChange={(event) => toggleOption(option, event.target.checked)} /><span>{option}</span></label>)}</div></details></div>;
 }
 
 export function InvoiceCreationPage(props: { propertyId: string; propertyName: string; period: BillingPeriod }) {
