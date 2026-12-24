@@ -20,6 +20,7 @@
 .billing-statement-page tbody td { height: 42px; box-sizing: border-box; }
 .billing-statement-page td:nth-child(4) { overflow: hidden; text-overflow: ellipsis; }
 .billing-statement-page thead th { position: sticky; top: 0; z-index: 1; overflow: visible; color: #6d7f95; background: #f8fafc; font-size: 10px; }
+.billing-statement-page thead th:not(:last-child)::after { content: ''; position: absolute; top: 20%; right: 0; height: 60%; border-right: 1px solid #cbd8e5; pointer-events: none; }
 .statement-column-resizer { position: absolute; top: 0; right: -4px; z-index: 3; width: 9px; height: 100%; padding: 0; border: 0; background: transparent; cursor: col-resize; touch-action: none; }
 .statement-column-resizer::after { position: absolute; top: 20%; bottom: 20%; left: 4px; width: 1px; content: ''; background: transparent; }
 .statement-column-resizer:hover::after, .statement-column-resizer:focus-visible::after { background: #4d8ecb; }

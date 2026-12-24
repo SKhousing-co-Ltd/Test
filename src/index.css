@@ -4891,6 +4891,7 @@ td small {
   font-size: 10px;
   font-weight: 800;
 }
+.billing-code-table thead th:not(:last-child)::after { content: ''; position: absolute; top: 20%; right: 0; height: 60%; border-right: 1px solid #cbd8e5; }
 .billing-code-table tbody tr:hover {
   background: #f7fbff;
 }
