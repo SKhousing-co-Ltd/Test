@@ -233,10 +233,18 @@ const lineItemName = (source: RentRollSource, item: (typeof fixedItems)[number])
   if (item.field !== 'other_monthly_amount') return item.name;
   if (source.unit_type === 'bicycle_parking') return '駐輪場利用料';
   if (source.unit_type === 'signage') return '看板料';
+  if (source.unit_type === 'antenna') return '賃料';
   return item.name;
 };
 // 駐車場・駐輪場は区画ごとの契約なので、数量に台数、単位に「台」を出します。
 const countedItems = new Set(['駐車料', '駐輪場利用料']);
+export function billingFloorForTenant(units: Array<{ floorLabel: string | null; unitType: string | null }>): string {
+  const rooms = units.filter((unit) => ['office', 'residential', 'warehouse'].includes(unit.unitType ?? ''));
+  const labels = (rooms.length ? rooms : units).map((unit) => rooms.length
+    ? (unit.floorLabel ?? '').replace(/[FＦ]$/i, '')
+    : unit.unitType === 'parking' ? 'Ⓟ' : unit.unitType === 'bicycle_parking' ? '駐輪場' : unit.unitType === 'antenna' ? 'アンテナ' : 'その他');
+  return [...new Set(labels.filter(Boolean))].join('・');
+}
 const firstOf = <T,>(value: T | T[] | null) => Array.isArray(value) ? value[0] ?? null : value;
 
 // 請求書ごとの金額を明細から出し直します。
@@ -336,8 +344,17 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   if (rentRollResult.error || codeResult.error) throw new Error(`請求データを読み込めませんでした: ${rentRollResult.error?.message ?? codeResult.error?.message}`);
   if (monthEndRentRollResult.error || previousRentRollResult.error || nextRentRollResult.error) throw new Error(`請求期間の契約を読み込めませんでした: ${monthEndRentRollResult.error?.message ?? previousRentRollResult.error?.message ?? nextRentRollResult.error?.message}`);
   const rentRollSources = new Map<string, RentRollSource>();
+  const sourceKey = (source: RentRollSource) => source.lease_contract_unit_id ?? `${source.lease_contract_id}:${source.unit_id}`;
+  const sourcesAt = (rows: RentRollSource[]) => new Map(rows.map((source) => [sourceKey(source), source]));
+  const previousSources = sourcesAt((previousRentRollResult.data ?? []) as RentRollSource[]);
+  const currentSources = sourcesAt((monthEndRentRollResult.data ?? []) as RentRollSource[]);
+  const nextSources = sourcesAt((nextRentRollResult.data ?? []) as RentRollSource[]);
+  const tenantUnits = new Map<string, Array<{ floorLabel: string | null; unitType: string | null }>>();
+  for (const source of [...currentSources.values(), ...nextSources.values()]) if (source.tenant_id) {
+    tenantUnits.set(source.tenant_id, [...(tenantUnits.get(source.tenant_id) ?? []), { floorLabel: source.floor_label, unitType: source.unit_type }]);
+  }
   for (const source of [...(rentRollResult.data ?? []), ...(monthEndRentRollResult.data ?? []), ...(previousRentRollResult.data ?? []), ...(nextRentRollResult.data ?? [])] as RentRollSource[]) {
-    const key = source.lease_contract_unit_id ?? `${source.lease_contract_id}:${source.unit_id}`;
+    const key = sourceKey(source);
     if (!rentRollSources.has(key)) rentRollSources.set(key, source);
   }
   if (splitResult.error || splitAssignmentResult.error || splitUnitAssignmentResult.error) throw new Error(`請求書分割設定を読み込めませんでした: ${splitResult.error?.message ?? splitAssignmentResult.error?.message ?? splitUnitAssignmentResult.error?.message}`);
@@ -405,6 +422,21 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   if (termsResult.error) throw new Error(`契約の請求条件を読み込めませんでした: ${termsResult.error.message}`);
   const termsByContract = new Map(((termsResult.data ?? []) as Array<BillingTerms & { lease_contract_id: string; prorate_on_move_out: boolean }>).map((row) => [row.lease_contract_id, row]));
   const termsOf = (contractId: string | null) => (contractId ? termsByContract.get(contractId) : undefined) ?? defaultBillingTerms;
+  const rentUnitIds = [...new Set([...rentRollSources.values()].map((source) => source.lease_contract_unit_id).filter((id): id is string => Boolean(id)))];
+  const rentTermResult = rentUnitIds.length ? await client.from('lease_contract_unit_term').select('lease_contract_unit_id,effective_from,monthly_rent_amount').in('lease_contract_unit_id', rentUnitIds) : null;
+  if (rentTermResult?.error) throw new Error(`賃料改定履歴を読み込めませんでした: ${rentTermResult.error.message}`);
+  const rentTermsByUnit = new Map<string, Array<{ effective_from: string; monthly_rent_amount: number | null }>>();
+  for (const term of rentTermResult?.data ?? []) rentTermsByUnit.set(term.lease_contract_unit_id, [...(rentTermsByUnit.get(term.lease_contract_unit_id) ?? []), term]);
+  const rentRevisionBySource = new Map<string, string>();
+  for (const source of rentRollSources.values()) {
+    if (!source.lease_contract_unit_id) continue;
+    const offset = termsPeriod(month, termsOf(source.lease_contract_id)).startOffset;
+    const serviceDate = new Date(Date.UTC(calendarYear, month - 1 + offset, 1)).toISOString().slice(0, 10);
+    const previousDate = new Date(Date.UTC(calendarYear, month - 2 + offset, 1)).toISOString().slice(0, 10);
+    const terms = rentTermsByUnit.get(source.lease_contract_unit_id) ?? [];
+    const changed = terms.filter((term) => term.effective_from > previousDate && term.effective_from <= serviceDate).sort((a, b) => b.effective_from.localeCompare(a.effective_from))[0];
+    if (changed) rentRevisionBySource.set(sourceKey(source), changed.effective_from);
+  }
   // 同じ入金期日の条件の請求書は、同じ入金期日パターンにまとめます。同じ条件の請求書は同じ入金期日パターンにまとめます。
   const duePatterns: DuePattern[] = [];
   const duePatternIdOf = (terms: BillingTerms) => {
@@ -505,8 +537,9 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   for (const source of rentRollSources.values()) {
     if (!source.tenant_id || !source.tenant_name) continue;
     for (const item of fixedItems) {
-      const monthlyAmount = Number(source[item.field] ?? 0); if (!monthlyAmount) continue;
       const billingPeriod = termsPeriod(month, termsOf(source.lease_contract_id));
+      const effectiveSource = billingPeriod.startOffset === 1 ? nextSources.get(sourceKey(source)) : billingPeriod.startOffset === -1 ? previousSources.get(sourceKey(source)) : currentSources.get(sourceKey(source));
+      const monthlyAmount = Number(effectiveSource?.[item.field] ?? source[item.field] ?? 0); if (!monthlyAmount) continue;
       const serviceDate = new Date(Date.UTC(calendarYear, month - 1 + billingPeriod.startOffset, 1)).toISOString().slice(0, 10);
       const prorateOnMoveOut = Boolean(source.lease_contract_id && termsByContract.get(source.lease_contract_id)?.prorate_on_move_out);
       const servicePeriod = billingPeriod.monthsCovered === 1 ? fixedChargeServicePeriod(serviceDate, source.contract_start_date, source.lease_start_date, source.actual_end_date ?? source.contract_end_date, source.lease_end_date, prorateOnMoveOut) : null;
@@ -519,7 +552,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       const split = target ? splitByCode.get(target.billing_code_id) : undefined; const lineItemId = lineItemIdByChargeName.get(itemName); const splitAssignment = split?.assignments?.find((assignment) => assignment.asset_billing_line_item_id === lineItemId); const sourceUnitId = source.lease_contract_id ? unitIdBySource.get(`${source.lease_contract_id}:${source.unit_code}`) : undefined; const splitKey = split?.split_mode === 'unit' ? `invoice:${unitInvoiceNumber(split, [sourceUnitId])}` : split?.split_mode === 'line_item' ? `invoice:${splitAssignment?.invoice_number ?? (lineItemId ? 1 : split.other_invoice_number ?? 1)}` : split?.split_mode === 'line_item_unit' ? `invoice:${splitAssignment?.invoice_number ?? (lineItemId || split.other_invoice_number == null ? unitInvoiceNumber(split, [sourceUnitId]) : split.other_invoice_number)}` : 'single';
       const billedByAssetId = source.lease_contract_id ? targetAssetByMainContract.get(outgoingLinks.get(source.lease_contract_id) ?? '') : undefined;
       const key = `${source.tenant_id}:${target?.billing_code_id ?? 'unassigned'}:${splitKey}${billedByAssetId ? `:cross:${source.lease_contract_id}` : ''}`; const invoice = invoices.get(key) ?? { contractTerms: [], lineTerms: new Map<string, BillingTerms>(), lineNotes: new Map<string, string>(), linePeriods: new Map<string, { start: string; end: string }>(), code: target?.issue_code ?? '未採番', tenantName: source.tenant_name, floor: source.floor_label ?? '', displayName: target?.invoice_display_name ?? null, subject: target?.invoice_subject ?? null, unitNames: new Set<string>(), subjectUnits: [], lines: new Map<string, number>(), counts: new Map<string, number>(), meterLines: [], billedByAssetId, sourceContractId: billedByAssetId ? source.lease_contract_id ?? undefined : undefined };
-      const assignedUnitLabel = split?.split_mode === 'unit' ? (sourceUnitId ? unitLabelById.get(sourceUnitId) : splitAssignment?.lease_contract_unit_id ? unitLabelById.get(splitAssignment.lease_contract_unit_id) : null) : null; invoice.unitNames.add(assignedUnitLabel ?? ([source.floor_label, source.unit_name ?? source.unit_code].filter(Boolean).join(' ') || source.unit_code)); invoice.subjectUnits.push({ floorLabel: source.floor_label, unitType: source.unit_type }); const sourceTerms = termsOf(source.lease_contract_id); invoice.contractTerms.push(sourceTerms); const meterSplit = source.unit_id ? meterSplitByTenantUnit.get(`${source.tenant_id}:${source.unit_id}`) : undefined; const splitItem: SplitItem | null = source.unit_type === 'warehouse' ? 'storage' : item.field === 'monthly_rent_amount' ? 'rent' : item.field === 'monthly_common_charge_amount' ? 'common' : item.field === 'other_monthly_amount' ? 'storage' : null; const shouldSplit = Boolean(meterSplit && splitItem && meterSplit.splitItems.includes(splitItem)); const baseLineKey = shouldSplit ? `${itemName}::meter-split:${meterSplit!.rowNo}` : itemName; const partialPeriod = servicePeriod && servicePeriod.chargedDays < servicePeriod.daysInMonth ? { start: servicePeriod.start, end: servicePeriod.end } : null; const fixedLineKey = partialPeriod ? `${baseLineKey}::service-period:${partialPeriod.start}:${partialPeriod.end}` : baseLineKey; if (!invoice.lineTerms.has(fixedLineKey)) invoice.lineTerms.set(fixedLineKey, sourceTerms); if (partialPeriod) invoice.linePeriods.set(fixedLineKey, partialPeriod); if (shouldSplit && meterSplit?.note) invoice.lineNotes.set(fixedLineKey, meterSplit.note); invoice.lines.set(fixedLineKey, (invoice.lines.get(fixedLineKey) ?? 0) + amount); if (countedItems.has(itemName)) invoice.counts.set(fixedLineKey, (invoice.counts.get(fixedLineKey) ?? 0) + 1); invoices.set(key, invoice);
+      const assignedUnitLabel = split?.split_mode === 'unit' ? (sourceUnitId ? unitLabelById.get(sourceUnitId) : splitAssignment?.lease_contract_unit_id ? unitLabelById.get(splitAssignment.lease_contract_unit_id) : null) : null; invoice.unitNames.add(assignedUnitLabel ?? ([source.floor_label, source.unit_name ?? source.unit_code].filter(Boolean).join(' ') || source.unit_code)); invoice.subjectUnits.push({ floorLabel: source.floor_label, unitType: source.unit_type }); const sourceTerms = termsOf(source.lease_contract_id); invoice.contractTerms.push(sourceTerms); const meterSplit = source.unit_id ? meterSplitByTenantUnit.get(`${source.tenant_id}:${source.unit_id}`) : undefined; const splitItem: SplitItem | null = source.unit_type === 'warehouse' ? 'storage' : itemName === '賃料' ? 'rent' : item.field === 'monthly_common_charge_amount' ? 'common' : item.field === 'other_monthly_amount' ? 'storage' : null; const shouldSplit = Boolean(meterSplit && splitItem && meterSplit.splitItems.includes(splitItem)); const baseLineKey = shouldSplit ? `${itemName}::meter-split:${meterSplit!.rowNo}` : itemName; const partialPeriod = servicePeriod && servicePeriod.chargedDays < servicePeriod.daysInMonth ? { start: servicePeriod.start, end: servicePeriod.end } : null; const fixedLineKey = partialPeriod ? `${baseLineKey}::service-period:${partialPeriod.start}:${partialPeriod.end}` : baseLineKey; if (!invoice.lineTerms.has(fixedLineKey)) invoice.lineTerms.set(fixedLineKey, sourceTerms); if (partialPeriod) invoice.linePeriods.set(fixedLineKey, partialPeriod); if (shouldSplit && meterSplit?.note) invoice.lineNotes.set(fixedLineKey, meterSplit.note); const revisedOn = item.field === 'monthly_rent_amount' ? rentRevisionBySource.get(sourceKey(source)) : undefined; if (revisedOn) { const note = invoice.lineNotes.get(fixedLineKey) ?? ''; const suffix = `※${Number(revisedOn.slice(0, 4))}/${Number(revisedOn.slice(5, 7))}/${Number(revisedOn.slice(8, 10))}～賃料改定`; if (!note.includes(suffix)) invoice.lineNotes.set(fixedLineKey, note ? `${note} ${suffix}` : suffix); } invoice.lines.set(fixedLineKey, (invoice.lines.get(fixedLineKey) ?? 0) + amount); if (countedItems.has(itemName)) invoice.counts.set(fixedLineKey, (invoice.counts.get(fixedLineKey) ?? 0) + 1); invoices.set(key, invoice);
     }
   }
   // 検針データの明細を、請求種別の割当と請求書分割設定に従って請求書へ振り分けます。
@@ -665,7 +698,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       if (range) periodPatternByRow[rowId] = line.periodPatternId;
       // 年払いの請求月以外は0円で、明細項目1（請求期間）は空白にします。
       values[10] = line.blankPeriod ? '' : range ? periodText(range.start, range.end) || '未設定' : '未設定'; values[11] = line.name; values[12] = line.quantity; values[13] = line.unit; values[14] = line.unitPrice; values[15] = yen.format(line.amount); values[18] = '課税'; values[20] = line.note;
-      rows.push({ id: rowId, invoiceKey, values, chargeType: line.chargeType, tenantId: tenantOfKey(invoiceKey), tenantName: invoice.tenantName, floor: invoice.floor, settlementUnitId: invoice.settlementUnitId, billedByAssetId: invoice.billedByAssetId, sourceContractId: invoice.sourceContractId, sourceAssetId: propertyId, annualBilling: line.annualBilling });
+      rows.push({ id: rowId, invoiceKey, values, chargeType: line.chargeType, tenantId: tenantOfKey(invoiceKey), tenantName: invoice.tenantName, floor: billingFloorForTenant(tenantUnits.get(tenantOfKey(invoiceKey)) ?? invoice.subjectUnits) || invoice.floor, settlementUnitId: invoice.settlementUnitId, billedByAssetId: invoice.billedByAssetId, sourceContractId: invoice.sourceContractId, sourceAssetId: propertyId, annualBilling: line.annualBilling });
     });
   }
   if (incomingSourceContractIds.length) {
@@ -804,9 +837,14 @@ export function includeUnbilledCodes(rows: StatementRow[], codes: StatementBilli
 }
 
 export function alignStatementTenantFloors(rows: StatementRow[]): StatementRow[] {
-  const floorByTenant = new Map<string, string>();
-  for (const row of rows) if (row.tenantId && row.floor && !floorByTenant.has(row.tenantId)) floorByTenant.set(row.tenantId, row.floor);
-  return rows.map((row) => ({ ...row, floor: floorByTenant.get(row.tenantId) ?? row.floor }));
+  const floorsByCode = new Map<string, string[]>();
+  for (const row of rows) {
+    const key = `${row.tenantId}:${row.code}`;
+    const floors = floorsByCode.get(key) ?? [];
+    for (const floor of row.floor.split('・').filter(Boolean)) if (!floors.includes(floor)) floors.push(floor);
+    floorsByCode.set(key, floors);
+  }
+  return rows.map((row) => ({ ...row, floor: floorsByCode.get(`${row.tenantId}:${row.code}`)?.join('・') || row.floor }));
 }
 
 export function statementChargeRows(rows: InvoiceRow[], knownChargeTypes: Set<string>): InvoiceRow[] {

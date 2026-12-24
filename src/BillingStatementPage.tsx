@@ -19,11 +19,24 @@ type ChargeType = { billing_charge_type_id: string; charge_type_name: string; so
 type BillingLineItem = { billing_charge_type_id: string; line_item_name: string; display_name: string | null };
 type Column = { key: string; label: string };
 type ChangeDetail = { key: string; tenant: string; chargeType: string; description: string };
-const currency = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 0 });
-const amount = (value: number) => value ? currency.format(value) : '—';
+const currency = new Intl.NumberFormat('ja-JP');
+const amount = (value: number) => <span className={value < 0 ? 'statement-negative-amount' : undefined}>{currency.format(value)}</span>;
+const combineTenantInvoices = (items: StatementRow[]): StatementRow[] => {
+  const groups = new Map<string, StatementRow>();
+  for (const row of items) {
+    const key = `${row.tenantId || row.key}:${row.code}`;
+    const previous = groups.get(key);
+    if (!previous) { groups.set(key, { ...row, amounts: { ...row.amounts }, counts: { ...row.counts } }); continue; }
+    for (const [type, value] of Object.entries(row.amounts)) previous.amounts[type] = (previous.amounts[type] ?? 0) + value;
+    for (const [type, value] of Object.entries(row.counts)) previous.counts[type] = (previous.counts[type] ?? 0) + value;
+    previous.subtotal += row.subtotal; previous.tax += row.tax; previous.total += row.total;
+    if (row.dueDate && !previous.dueDate.includes(row.dueDate)) previous.dueDate = [previous.dueDate, row.dueDate].filter(Boolean).join('・');
+  }
+  return [...groups.values()];
+};
 type ColumnWidthKey = 'code' | 'floor' | 'tenant' | 'amount' | 'date';
 const columnWidthStorageKey = 'tenant-billing-statement-column-widths-v1';
-const defaultColumnWidths: Record<ColumnWidthKey, number> = { code: 72, floor: 54, tenant: 420, amount: 125, date: 94 };
+const defaultColumnWidths: Record<ColumnWidthKey, number> = { code: 72, floor: 80, tenant: 420, amount: 125, date: 94 };
 const loadColumnWidths = (): Record<ColumnWidthKey, number> => {
   try {
     const saved = JSON.parse(localStorage.getItem(columnWidthStorageKey) ?? '{}') as Partial<Record<ColumnWidthKey, number>>;
@@ -49,6 +62,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropBefore, setDropBefore] = useState<number | null>(null);
   const [columnWidths, setColumnWidths] = useState(loadColumnWidths);
+  const [showByInvoice, setShowByInvoice] = useState(false);
   const calendarYear = period.fiscalYear + (period.month <= 3 ? 1 : 0);
   useEffect(() => { localStorage.setItem(columnWidthStorageKey, JSON.stringify(columnWidths)); }, [columnWidths]);
   const startColumnResize = (key: ColumnWidthKey, event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -107,6 +121,12 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const displayRows = resolvedRows.map((row) => normalizeChargeType(row.id.includes(':manual:')
           ? { ...row, chargeType: chargeTypeByItem.get(row.values[11]) ?? row.chargeType }
           : row));
+        // 保存済みの請求書には当時の先頭区画の階だけが残るため、現在の契約区画から階表示を補う。
+        try {
+          const currentRows = (await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet.rows;
+          const floors = new Map(currentRows.map((row) => [row.invoiceKey, row.floor]));
+          for (const row of displayRows) row.floor = floors.get(row.invoiceKey) ?? row.floor;
+        } catch { /* 契約情報が取れない場合は保存済みの階表示を使う。 */ }
         if (cancelled) return;
         const physicalRows = displayRows.filter((row) => !row.sourceAssetId || row.sourceAssetId === propertyId);
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
@@ -123,11 +143,6 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         setChargeTypes([...configuredTypes, ...[...visibleTypeNames].filter((name) => name !== 'その他' && name !== '車庫証明発行手数料' && !configuredNames.has(name)).map((name) => ({ billing_charge_type_id: name, charge_type_name: name })), { billing_charge_type_id: 'その他', charge_type_name: 'その他' }]);
         const currentHighlights = new Map<string, Set<string>>();
         const details: ChangeDetail[] = [];
-        const spotDescription = (row: typeof displayRows[number], moved: boolean) => {
-          const value = currency.format(Number(row.values[15]?.replace(/,/g, '') || 0));
-          if (row.garageCertificateRecordId || `${row.values[3]} ${row.values[11]}`.includes('車庫証明')) return `車庫証明発行手数料${value}円`;
-          return `${moved ? 'スポット発行から月次へ変更' : 'スポット発行'}：${row.values[11] || '明細項目'} ${value}円`;
-        };
         const mark = (key: string, chargeType: string) => {
           if (!chargeType) return;
           if (!currentHighlights.has(key)) currentHighlights.set(key, new Set());
@@ -135,12 +150,10 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         };
         for (const row of displayRows) if (row.sourceSpotId) {
           mark(row.invoiceKey, row.chargeType);
-          details.push({ key: row.id, tenant: row.values[2] || row.tenantName, chargeType: row.chargeType, description: spotDescription(row, true) });
         }
         for (const spot of matchingSpots.filter((item) => item.state === 'issued')) {
           for (const row of spot.rows) {
             mark(row.invoiceKey, row.chargeType);
-            details.push({ key: `${spot.id}:${row.id}`, tenant: row.values[2] || row.tenantName, chargeType: row.chargeType, description: spotDescription(row, false) });
           }
         }
         let previousRows: StatementRow[] = [];
@@ -150,16 +163,17 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         } catch { /* 前月データが取得できなくても当月の明細は表示する。 */ }
         const previousByKey = new Map(previousRows.map((row) => [row.key, row]));
         const previousByTenantCode = new Map(previousRows.map((row) => [`${row.tenantId}:${row.code}`, row]));
-        const fixedCharge = /賃料|共益費|看板料|駐車場|地代|管理費/;
-        for (const row of statementRows(physicalRows)) {
+        for (const line of physicalRows.filter((row) => row.values[11] === '賃料' && /※(\d{4}\/\d{1,2}\/\d{1,2}～賃料改定)/.test(row.values[20] ?? ''))) {
+          const row = statementRows(physicalRows.filter((item) => item.invoiceKey === line.invoiceKey))[0];
           const previous = previousByKey.get(row.key) ?? previousByTenantCode.get(`${row.tenantId}:${row.code}`);
           if (!previous) continue;
-          for (const [chargeType, value] of Object.entries(row.amounts)) {
-            if (fixedCharge.test(chargeType) && value !== (previous.amounts[chargeType] ?? 0)) {
-              mark(row.key, chargeType);
-              details.push({ key: `${row.key}:${chargeType}`, tenant: row.tenantName, chargeType, description: `前月 ${currency.format(previous.amounts[chargeType] ?? 0)}円 → 当月 ${currency.format(value)}円` });
-            }
-          }
+          const effective = line.values[20].match(/※(\d{4}\/\d{1,2}\/\d{1,2}～賃料改定)/)?.[1]?.replace('賃料改定', '') ?? '';
+          const oldAmount = previous.amounts['賃料'] ?? 0;
+          const newAmount = row.amounts['賃料'] ?? 0;
+          if (oldAmount === newAmount) continue;
+          mark(row.key, '賃料');
+          const floor = row.floor.split('・').map((value) => /^\d+$/.test(value) ? `${value}F` : value).join('・');
+          details.push({ key: `${row.key}:rent-revision`, tenant: [floor, row.tenantName].filter(Boolean).join(' '), chargeType: '賃料', description: `${effective}　${currency.format(oldAmount)}円 → ${currency.format(newAmount)}円` });
         }
         setHighlightedAmounts(Object.fromEntries([...currentHighlights].map(([key, types]) => [key, [...types]])));
         setChangeDetails(details);
@@ -204,7 +218,15 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   }, [chargeTypes]);
   const title = kind === 'payment' ? '入金明細表' : '請求明細表';
   const allRows = useMemo(() => [...rows, ...spotRows], [rows, spotRows]);
-  const visibleRows = allRows;
+  const visibleRows = kind === 'invoice' && !showByInvoice ? combineTenantInvoices(allRows) : allRows;
+  const mergedHeaderSpan = (index: number) => {
+    if (kind !== 'invoice' || !showByInvoice) return 1;
+    const row = visibleRows[index];
+    if (index > 0 && visibleRows[index - 1].tenantId === row.tenantId && visibleRows[index - 1].code === row.code) return 0;
+    let span = 1;
+    while (index + span < visibleRows.length && visibleRows[index + span].tenantId === row.tenantId && visibleRows[index + span].code === row.code) span += 1;
+    return span;
+  };
   const spotKeys = new Set(spotRows.map((row) => row.key));
   const columnTotals = useMemo(() => columns.map((column) => visibleRows.reduce((sum, row) => sum + (row.amounts[column.key] ?? 0), 0)), [visibleRows, columns]);
   const columnCounts = useMemo(() => columns.map((column) => visibleRows.reduce((sum, row) => sum + (row.counts[column.key] ?? 0), 0)), [visibleRows, columns]);
@@ -217,6 +239,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
     <header className="billing-statement-heading">
       <div className="billing-statement-title"><div><h3>{title}（{propertyName || '物件未選択'}）</h3></div></div>
       <div className="billing-statement-dates">
+        {kind === 'invoice' && <label><input type="checkbox" checked={showByInvoice} onChange={(event) => setShowByInvoice(event.target.checked)} />請求書ごとに表示</label>}
         {kind === 'invoice' && <span>支払期日：{dueDates.length ? dueDates.join('・') : '未設定'}</span>}
         {kind === 'invoice' && <span>請求書発行日：{invoiceIssueDate ? invoiceIssueDate.replace(/-/g, '/') : '未設定'}</span>}
         {kind === 'invoice' && canEdit && <span id="revenue-posting-toolbar" />}
@@ -230,15 +253,15 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
       <colgroup><col className="statement-handle" /><col style={{ width: columnWidths.code }} /><col style={{ width: columnWidths.floor }} /><col style={{ width: columnWidths.tenant }} />{columns.map((column) => <col style={{ width: columnWidths.amount }} key={column.key} />)}<col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} />{kind === 'payment' && <><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.date }} /></>}</colgroup>
       <thead><tr><th aria-label="並べ替え" /><th>コード{resizer('コード', 'code')}</th><th>階{resizer('階', 'floor')}</th><th>テナント名{resizer('テナント名', 'tenant')}</th>{columns.map((column) => <th className="numeric" key={column.key}>{column.label}{resizer(column.label, 'amount')}</th>)}<th className="numeric">小計{resizer('小計', 'amount')}</th><th className="numeric">消費税{resizer('消費税', 'amount')}</th><th className="numeric">合計{resizer('合計', 'amount')}</th>{kind === 'payment' && <><th className="numeric">未入金額{resizer('未入金額', 'amount')}</th><th className="numeric">入金額{resizer('入金額', 'amount')}</th><th className="statement-payment-date">入金日{resizer('入金日', 'date')}</th></>}</tr></thead>
       <tbody>{loading ? <tr><td colSpan={columnCount + 1}>読み込み中…</td></tr> : visibleRows.map((row, index) => <tr key={row.key} className={[spotKeys.has(row.key) ? 'statement-spot-row' : '', dragIndex === index ? 'statement-dragging' : '', dropBefore === index ? 'statement-drop-before' : '', dropBefore === index + 1 && index === visibleRows.length - 1 ? 'statement-drop-after' : ''].filter(Boolean).join(' ') || undefined} onDragOver={(event) => dragOver(event, index)} onDrop={(event) => void drop(event)}>
-        <td className="statement-handle-cell"><span className={`statement-drag-handle${spotKeys.has(row.key) ? ' statement-drag-handle-hidden' : ''}`} draggable={!spotKeys.has(row.key)} title={spotKeys.has(row.key) ? undefined : 'ドラッグして並べ替え'} aria-label={spotKeys.has(row.key) ? undefined : `${row.tenantName}を並べ替え`} aria-hidden={spotKeys.has(row.key) || undefined} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.key); setDragIndex(index); }} onDragEnd={endDrag}>⋮⋮</span></td>
-        <td><strong>{row.code || '—'}</strong></td><td>{row.floor.replace(/[FＦ]$/i, '') || '—'}</td><td>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}</td>
+        <td className="statement-handle-cell"><span className={`statement-drag-handle${spotKeys.has(row.key) ? ' statement-drag-handle-hidden' : ''}`} draggable={!spotKeys.has(row.key) && (kind !== 'invoice' || showByInvoice)} title={spotKeys.has(row.key) ? undefined : 'ドラッグして並べ替え'} aria-label={spotKeys.has(row.key) ? undefined : `${row.tenantName}を並べ替え`} aria-hidden={spotKeys.has(row.key) || undefined} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.key); setDragIndex(index); }} onDragEnd={endDrag}>⋮⋮</span></td>
+        {mergedHeaderSpan(index) > 0 && <><td rowSpan={mergedHeaderSpan(index)}><strong>{row.code || '—'}</strong></td><td rowSpan={mergedHeaderSpan(index)}>{row.floor.replace(/[FＦ]$/i, '') || '—'}</td><td rowSpan={mergedHeaderSpan(index)}>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}</td></>}
         {columns.map((column) => <td className={`numeric${kind === 'invoice' && highlightedAmounts[row.key]?.includes(column.key) ? ' statement-highlighted-amount' : ''}`} key={column.key}>{amount(row.amounts[column.key] ?? 0)}</td>)}
         <td className="numeric">{amount(row.subtotal)}</td><td className="numeric">{amount(row.tax)}</td><td className="numeric total">{amount(row.total)}</td>
         {kind === 'payment' && <><td className="numeric">{amount(paymentDisplay[row.key]?.unpaid ?? row.total)}</td><td className="numeric">{amount(paymentDisplay[row.key]?.received ?? 0)}</td><td className="statement-payment-date">{paymentDisplay[row.key]?.dates.map((date) => date.replace(/-/g, '/')).join('・') || '—'}</td></>}
       </tr>)}{!loading && !visibleRows.length && <tr><td colSpan={columnCount + 1} className="billing-statement-empty">請求書がありません。</td></tr>}</tbody>
-      <tfoot>{visibleRows.length > 0 && <><tr><th colSpan={4}>合計</th>{columnTotals.map((value, index) => <th className="numeric" key={columns[index].key}>{amount(value)}{/駐車|駐輪/.test(columns[index].key) && <small className="statement-count-total">{columnCounts[index].toLocaleString('ja-JP')}台</small>}</th>)}<th className="numeric">{amount(subtotal)}</th><th className="numeric">{amount(tax)}</th><th className="numeric total">{amount(total)}</th>{kind === 'payment' && <><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.unpaid ?? row.total), 0))}</th><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0))}</th><th className="statement-payment-date">—</th></>}</tr>{crossBillingAdjustment !== 0 && <tr><th colSpan={4 + columns.length + 2}>発行金額合計</th><th className="numeric total">{amount(total + crossBillingAdjustment)}</th>{kind === 'payment' && <th colSpan={3} />}</tr>}</>}{kind === 'payment' && <>{supplementalPayments.map((payment) => <tr className="statement-supplemental-payment" key={payment.id}><td colSpan={7 + columns.length} /><td title={payment.company}>{payment.company}</td><td className="numeric">{payment.amount === null ? '—' : currency.format(payment.amount)}</td><td className="statement-payment-date">{payment.paymentDate?.slice(5).replace('-', '/') || '—'}</td></tr>)}<tr className="statement-payment-grand-total"><th colSpan={7 + columns.length} /><th>入金計</th><th className="numeric">{currency.format(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0) + supplementalPayments.reduce((sum, payment) => sum + (payment.amount ?? 0), 0))}</th><th className="statement-payment-date" /></tr></>}</tfoot>
+      <tfoot>{visibleRows.length > 0 && <><tr><th colSpan={4} className="statement-total-label">合計</th>{columnTotals.map((value, index) => <th className="numeric" key={columns[index].key}>{amount(value)}{/駐車|駐輪/.test(columns[index].key) && <small className="statement-count-total">{columnCounts[index].toLocaleString('ja-JP')}台</small>}</th>)}<th className="numeric">{amount(subtotal)}</th><th className="numeric">{amount(tax)}</th><th className="numeric total">{amount(total)}</th>{kind === 'payment' && <><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.unpaid ?? row.total), 0))}</th><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0))}</th><th className="statement-payment-date">—</th></>}</tr>{crossBillingAdjustment !== 0 && <tr><th colSpan={4 + columns.length + 2}>発行金額合計</th><th className="numeric total">{amount(total + crossBillingAdjustment)}</th>{kind === 'payment' && <th colSpan={3} />}</tr>}</>}{kind === 'payment' && <>{supplementalPayments.map((payment) => <tr className="statement-supplemental-payment" key={payment.id}><td colSpan={7 + columns.length} /><td title={payment.company}>{payment.company}</td><td className="numeric">{payment.amount === null ? '—' : amount(payment.amount)}</td><td className="statement-payment-date">{payment.paymentDate?.slice(5).replace('-', '/') || '—'}</td></tr>)}<tr className="statement-payment-grand-total"><th colSpan={7 + columns.length} /><th>入金計</th><th className="numeric">{amount(visibleRows.reduce((sum, row) => sum + (paymentDisplay[row.key]?.received ?? 0), 0) + supplementalPayments.reduce((sum, payment) => sum + (payment.amount ?? 0), 0))}</th><th className="statement-payment-date" /></tr></>}</tfoot>
 
     </table></div>
-    {kind === 'invoice' && changeDetails.length > 0 && <section className="billing-statement-change-details"><ul>{changeDetails.map((detail) => <li key={detail.key}><strong>{detail.tenant}</strong><span>{detail.description}</span></li>)}</ul></section>}
+    {kind === 'invoice' && changeDetails.length > 0 && <section className="billing-statement-change-details"><h4>＜賃料改定＞</h4><ul>{changeDetails.map((detail) => <li key={detail.key}>・<strong>{detail.tenant}</strong><span>・・・{detail.description}</span></li>)}</ul></section>}
   </section>;
 }

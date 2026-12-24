@@ -4899,6 +4899,9 @@ td small {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.billing-code-table thead th,
+.billing-code-table th:nth-child(-n+2),
+.billing-code-table td:nth-child(-n+2) { text-align: center; }
 .billing-code-table td small {
   display: block;
   max-width: 230px;

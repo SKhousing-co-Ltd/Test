@@ -1,7 +1,7 @@
 // 請求書作成の金額の出し直しと、入金明細・請求明細への集計を確かめます。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignStatementTenantFloors, emptyValues, includeUnbilledCodes, invalidAmountRows, parseAmount, recalcInvoices, sortInvoiceCardsByTenants, statementChargeRows, statementRows, taxRateOf, type InvoiceRow } from './invoiceSheet.ts';
+import { alignStatementTenantFloors, billingFloorForTenant, emptyValues, includeUnbilledCodes, invalidAmountRows, parseAmount, recalcInvoices, sortInvoiceCardsByTenants, statementChargeRows, statementRows, taxRateOf, type InvoiceRow } from './invoiceSheet.ts';
 
 const line = (invoiceKey: string, index: number, amount: string, category: string, chargeType: string, first: Partial<Record<number, string>> = {}): InvoiceRow => {
   const values = emptyValues();
@@ -100,7 +100,7 @@ test('明細設定にない車庫証明手数料はその他に集計する', ()
   assert.deepEqual(statementRows(statementChargeRows([garage], new Set(['駐車料'])))[0].amounts, { その他: 10000 });
 });
 
-test('同じテナントの複数コードは請求がない行も同じ階数を示す', () => {
+test('同じテナントでも請求コードが異なれば階を混ぜない', () => {
   const billed = statementRows([line('T1:C1', 0, '20,000', '課税', '駐車料', { 1: '4136' })]);
   billed[0].floor = '駐車場';
   const rows = includeUnbilledCodes(billed, [
@@ -108,5 +108,19 @@ test('同じテナントの複数コードは請求がない行も同じ階数�
     { billing_code_id: 'C2', tenant_id: 'T1', issue_code: '4135', recipient_name: '天翔物産（変動費）', invoice_display_name: null },
   ]);
   rows[1].floor = '';
-  assert.deepEqual(alignStatementTenantFloors(rows).map((row) => row.floor), ['駐車場', '駐車場']);
+  assert.deepEqual(alignStatementTenantFloors(rows).map((row) => row.floor), ['駐車場', '']);
+});
+
+test('同じ請求コードの複数階は合わせて表示する', () => {
+  const rows = statementRows([line('T1:C1', 0, '20,000', '課税', '賃料', { 1: '4136' }), line('T1:C2', 0, '10,000', '課税', '賃料', { 1: '4136' })]);
+  rows[0].floor = '3'; rows[1].floor = '4';
+  assert.deepEqual(alignStatementTenantFloors(rows).map((row) => row.floor), ['3・4', '3・4']);
+});
+
+test('貸室がある場合は貸室の階だけを表示する', () => {
+  assert.equal(billingFloorForTenant([{ floorLabel: '3F', unitType: 'office' }, { floorLabel: '4F', unitType: 'office' }, { floorLabel: '駐車場', unitType: 'parking' }]), '3・4');
+  assert.equal(billingFloorForTenant([{ floorLabel: '駐車場', unitType: 'parking' }]), 'Ⓟ');
+  assert.equal(billingFloorForTenant([{ floorLabel: null, unitType: 'bicycle_parking' }]), '駐輪場');
+  assert.equal(billingFloorForTenant([{ floorLabel: null, unitType: 'antenna' }]), 'アンテナ');
+  assert.equal(billingFloorForTenant([{ floorLabel: null, unitType: 'signage' }]), 'その他');
 });

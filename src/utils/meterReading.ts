@@ -392,7 +392,7 @@ export function calculateRow(row: ContractRow, index: number, tenantId: string, 
   });
 
   // 増額分は小分類ではなく、分類全体の使用量にかかります。
-  const surcharges: SurchargeResult[] = building.surcharges.filter((surcharge) => surcharge.billable).map((surcharge) => {
+  const surcharges: SurchargeResult[] = building.surcharges.filter((surcharge) => surcharge.billable && row.billable[surcharge.id] !== false).map((surcharge) => {
     const category = categories.find((item) => item.category.id === surcharge.categoryId);
     const usage = category?.usage ?? 0;
     const amount = surcharge.calculationScope === 'unit' && category

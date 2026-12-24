@@ -905,7 +905,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                 <th className="meter-col-name" rowSpan={2}>テナント</th>
                 {visibleCategories.map((item) => {
                   const billableItems = tenantBillableSubItemsFor(item);
-                  return <th key={item.id} colSpan={1 + billableItems.length} className={`meter-contract-group ${categoryClass(item.id)}`}>{item.name}</th>;
+                  return <th key={item.id} colSpan={1 + billableItems.length + (item.id === 'electric' ? billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).length : 0)} className={`meter-contract-group ${categoryClass(item.id)}`}>{item.name}</th>;
                 })}
                 <th rowSpan={2}>備考</th>
                 <th rowSpan={2}>データ分割設定</th>
@@ -918,7 +918,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                 <th key={`${item.id}-billable`} className={`meter-contract-group ${categoryClass(item.id)}`}>請求</th>,
 ...(() => {
                   const billableItems = tenantBillableSubItemsFor(item);
-                  return billableItems.map((value) => <th key={`${value.id}-b`} className={categoryClass(item.id)}>{value.name}</th>);
+                  return [...billableItems.map((value) => <th key={`${value.id}-b`} className={categoryClass(item.id)}>{value.name}</th>), ...billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).map((surcharge) => <th key={`${surcharge.id}-b`} className={categoryClass(item.id)}>{surcharge.name}</th>)];
                 })(),
               ])}</tr>
             </thead>
@@ -933,6 +933,8 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                   </td>,
                   ...billableItems.map((value) =>
                     <td key={`${value.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[value.id] ?? false} disabled={!enabled} aria-label={`${value.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [value.id]: event.target.checked } })} /></td>),
+                  ...billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).map((surcharge) =>
+                    <td key={`${surcharge.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[surcharge.id] !== false} disabled={!enabled} aria-label={`${surcharge.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [surcharge.id]: event.target.checked } })} /></td>),
                 ];
               })}
               <td><input className="meter-note-input" value={row.note} placeholder="—" onChange={(event) => updateRow(tenant.id, index, { note: event.target.value })} /></td>

@@ -26,7 +26,7 @@ test('未採番の請求先コードは出力前に止める', async () => {
   assert.throws(() => buildBtobInvoiceCsv(rows), /発行先コード/);
 });
 
-test('水道の単位 m³ は参考CSVと同じ m3 で出力する', async () => {
+test('水道の単位 m³ と ㎥ は参考CSVと同じ m3 で出力する', async () => {
   const { sheet } = await buildTurnoverInvoiceDemo();
   const rows = sheet.rows.map((row, index) => index === 0 ? { ...row, values: row.values.map((value, column) => column === 13 ? 'm³' : value) } : row);
   const csv = buildBtobInvoiceCsv(rows);
@@ -34,4 +34,8 @@ test('水道の単位 m³ は参考CSVと同じ m3 で出力する', async () =>
   assert.doesNotMatch(csv, /m³/);
   const bytes = Uint8Array.from(Encoding.convert(Encoding.stringToCode(csv), { to: 'SJIS', from: 'UNICODE', type: 'array', fallback: 'error' }));
   assert.equal(new TextDecoder('shift_jis').decode(bytes), csv);
+  const cubicMeterRows = sheet.rows.map((row, index) => index === 0 ? { ...row, values: row.values.map((value, column) => column === 13 ? '㎥' : value) } : row);
+  const cubicMeterCsv = buildBtobInvoiceCsv(cubicMeterRows);
+  assert.match(cubicMeterCsv, /,m3,/);
+  assert.doesNotMatch(cubicMeterCsv, /㎥/);
 });

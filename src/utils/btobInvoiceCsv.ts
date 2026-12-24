@@ -23,7 +23,7 @@ export function buildBtobInvoiceCsv(rows: InvoiceRow[]): string {
       const value = [0, 1, 2, 4].includes(index) ? summary.values[index] ?? '' : row.values[index] ?? '';
       if (numericColumns.has(index) && value.trim() && parseAmount(value) === null) throw new Error(`${summary.values[0] || '明細'}の数値を確認してください。`);
       // BtoBの参考CSVでは立方メートルの単位を m3 と表記する。³ はCP932で表現できない。
-      return index === 13 ? value.replace(/m³/g, 'm3') : value;
+      return index === 13 ? value.replace(/m³|㎥/g, 'm3') : value;
     });
     return values;
   })];

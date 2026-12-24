@@ -5,7 +5,7 @@ export function inheritInvoiceLineNotes(sheet: InvoiceSheet, previous: InvoiceSh
   if (!previous) return sheet;
   const notes = new Map<string, Array<{ text: string; repeat: boolean | undefined }>>();
   for (const row of previous.rows) {
-    const note = row.values[20]?.trim();
+    const note = row.values[20]?.replace(/(?:^|\s)※\d{4}\/\d{1,2}\/\d{1,2}～賃料改定/g, '').trim();
     if (!note || (!sameMonth && row.lineNoteRepeat === false)) continue;
     const key = `${row.tenantId}\u0000${row.chargeType}\u0000${row.values[11]}`;
     notes.set(key, [...(notes.get(key) ?? []), { text: note, repeat: row.lineNoteRepeat }]);

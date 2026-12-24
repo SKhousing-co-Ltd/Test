@@ -68,7 +68,7 @@ type MonthSubItemRow = {
 type SurchargeRow = { asset_meter_surcharge_id: string; asset_id: string; category: CategoryId; surcharge_name: string; asset_billing_line_item_id: string | null; is_billable: boolean; billing_period_pattern_id: string | null; calculation_scope: 'tenant' | 'unit' };
 type ContractRowRecord = {
   meter_reading_contract_id: string; asset_id: string; tenant_id: string; row_no: number; invoice_number: number;
-  electric_billable: boolean; water_billable: boolean; gas_billable: boolean;
+  electric_billable: boolean; water_billable: boolean; gas_billable: boolean; surcharge_billable: Record<string, boolean> | null;
   electric_sum_mode: SumMode; water_sum_mode: SumMode; gas_sum_mode: SumMode;
   amount_rounding_mode: RoundingMode; note: string | null; split_label: string | null;
   split_items: Array<'rent' | 'common' | 'storage' | 'variable'> | null; invoice_note: string | null;
@@ -99,7 +99,7 @@ type EntryRow = {
 type RentRollRow = { tenant_id: string | null; tenant_name: string | null; unit_id: string | null; unit_type: string | null; floor_label: string | null; unit_name: string | null; unit_code: string | null };
 
 // 検針の対象になる貸室の区画種別です。駐車場・駐輪場・アンテナなどだけを契約しているテナントは出しません。
-const roomUnitTypes = new Set(['office', 'residential', 'warehouse']);
+const roomUnitTypes = new Set(['office', 'residential', 'warehouse', 'antenna', 'signage']);
 // メーターを付けられる区画です。駐車場などの区画は選択肢に出しません。
 const meterUnitExcluded = new Set(['parking', 'bicycle_parking', 'antenna', 'signage']);
 
@@ -172,7 +172,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
     client.from('asset_meter_category_setting').select('asset_id, category, usage_unit, is_billable, is_basic_billable, separate_invoice_lines').eq('asset_id', assetId),
     client.from('asset_meter_sub_item').select('asset_meter_sub_item_id, asset_id, category, sub_item_name, sub_item_kind, asset_billing_line_item_id, price_mode, default_unit_price, tax_mode, tax_rounding_mode, amount_calculation_scope, usage_rounding_digits, usage_rounding_mode, usage_display_digits, billing_period_pattern_id, sort_order, variable_price_method, unit_price_rounding_digits, unit_price_rounding_mode, show_unit_price_on_invoice, invoice_by_meter_tag, input_mode, is_monthly_fixed').eq('asset_id', assetId).order('sort_order'),
     client.from('asset_meter_surcharge').select('asset_meter_surcharge_id, asset_id, category, surcharge_name, asset_billing_line_item_id, is_billable, billing_period_pattern_id, calculation_scope').eq('asset_id', assetId).order('surcharge_name'),
-    client.from('meter_reading_contract').select('meter_reading_contract_id, asset_id, tenant_id, row_no, invoice_number, electric_billable, water_billable, gas_billable, electric_sum_mode, water_sum_mode, gas_sum_mode, amount_rounding_mode, note, split_label, split_items, invoice_note').eq('asset_id', assetId).order('row_no'),
+    client.from('meter_reading_contract').select('meter_reading_contract_id, asset_id, tenant_id, row_no, invoice_number, electric_billable, water_billable, gas_billable, surcharge_billable, electric_sum_mode, water_sum_mode, gas_sum_mode, amount_rounding_mode, note, split_label, split_items, invoice_note').eq('asset_id', assetId).order('row_no'),
     client.from('asset_meter').select('asset_meter_id, asset_id, asset_meter_sub_item_id, asset_meter_tag_id, use_tag_billing_line_item, meter_code, meter_label, is_active').eq('asset_id', assetId).order('sort_order').order('meter_code'),
     client.from('meter_reading_month').select('asset_id, billing_month, meter_date, status').eq('asset_id', assetId).in('billing_month', [billingMonth, previousMonth]),
   ]));
@@ -328,7 +328,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
     return {
       id: record.meter_reading_contract_id, invoiceNo: record.invoice_number,
       categoryBillable: { electric: record.electric_billable, water: record.water_billable, gas: record.gas_billable },
-      billable, fixedCharges,
+      billable: { ...billable, ...record.surcharge_billable }, fixedCharges,
       sumMode: { electric: record.electric_sum_mode, water: record.water_sum_mode, gas: record.gas_sum_mode },
       amountRoundingMode: record.amount_rounding_mode, note: record.note ?? '', splitLabel: record.split_label ?? '',
       splitItems: record.split_items ?? ['rent', 'common', 'storage', 'variable'], invoiceNote: record.invoice_note ?? '',
@@ -668,6 +668,7 @@ export async function saveMeterReading(
     meter_reading_contract_id: row.id, asset_id: assetId, tenant_id: tenant.id, row_no: index + 1,
     invoice_number: tenant.invoiceSplitByUnit ? row.invoiceNo : 1,
     electric_billable: row.categoryBillable.electric, water_billable: row.categoryBillable.water, gas_billable: row.categoryBillable.gas,
+    surcharge_billable: Object.fromEntries(next.building.surcharges.map((item) => [item.id, row.billable[item.id] !== false])),
     electric_sum_mode: row.sumMode.electric, water_sum_mode: row.sumMode.water, gas_sum_mode: row.sumMode.gas,
     amount_rounding_mode: contractRounding.get(row.id) ?? 'floor', note: row.note || null,
     // 分割していない行は識別名を持ちません。
@@ -875,7 +876,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       client.from('lease_contract_unit').select('lease_contract_unit_id, contract:lease_contract(tenant_id), unit:unit_master!inner(property_id)').eq('unit.property_id', assetId),
       client.from('lease_contract_billing_unit').select('lease_contract_billing_unit_id, contract:lease_contract(tenant_id), members:lease_contract_billing_unit_member(contractUnit:lease_contract_unit(unit:unit_master(property_id)))'),
       client.from('meter_reading_contract')
-        .select('meter_reading_contract_id, items:meter_reading_contract_item(asset_meter_sub_item_id, is_billable)')
+        .select('meter_reading_contract_id, electric_billable, water_billable, gas_billable, surcharge_billable, items:meter_reading_contract_item(asset_meter_sub_item_id, is_billable)')
         .eq('asset_id', assetId),
       client.from('asset_meter_category_setting').select('category, separate_invoice_lines').eq('asset_id', assetId),
     ]);
@@ -904,8 +905,11 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     const subItems = new Map((subItemResult.data ?? []).map((row) => [row.asset_meter_sub_item_id, row]));
     const surcharges = new Map((surchargeResult.data ?? []).map((row) => [row.asset_meter_surcharge_id, row]));
     const currentBillable = new Map<string, boolean>();
+    const categoryBillable = new Map<string, Record<CategoryId, boolean>>();
     for (const contract of contractBillingResult.data ?? []) {
+      categoryBillable.set(contract.meter_reading_contract_id, { electric: contract.electric_billable, water: contract.water_billable, gas: contract.gas_billable });
       for (const item of contract.items ?? []) currentBillable.set(`${contract.meter_reading_contract_id}:${item.asset_meter_sub_item_id}`, item.is_billable);
+      for (const [id, billable] of Object.entries(contract.surcharge_billable ?? {})) currentBillable.set(`${contract.meter_reading_contract_id}:${id}`, billable !== false);
     }
     const sourceOrder = new Map<string, number>();
     for (const category of categoryIds) {
@@ -920,12 +924,10 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     }
     const tenantOrder = new Map<string, number>();
     for (const row of confirmed) if (!tenantOrder.has(row.tenantId)) tenantOrder.set(row.tenantId, tenantOrder.size);
-    const orderedConfirmed = confirmed.filter((row) => row.sourceKind !== 'subItem'
-      || !row.meterReadingContractId
-      // データ分割で「変動費のみ」を選んだ行でも、基本料は分割対象外。
-      // 小分類の請求可否が false でも、確定済みの基本料明細は請求書へ渡す。
-      || subItems.get(row.sourceId)?.sub_item_kind === 'basic'
-      || currentBillable.get(`${row.meterReadingContractId}:${row.sourceId}`) !== false).sort((left, right) =>
+    const orderedConfirmed = confirmed.filter((row) => !row.meterReadingContractId || (
+      categoryBillable.get(row.meterReadingContractId)?.[row.category] !== false
+      && currentBillable.get(`${row.meterReadingContractId}:${row.sourceId}`) !== false
+    )).sort((left, right) =>
       (tenantOrder.get(left.tenantId) ?? 9999) - (tenantOrder.get(right.tenantId) ?? 9999)
       || left.rowNo - right.rowNo
       || (sourceOrder.get(left.sourceId) ?? 9999) - (sourceOrder.get(right.sourceId) ?? 9999)

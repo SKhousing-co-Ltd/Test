@@ -133,7 +133,7 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
       const result = data as { batchId: string; sourceCount: number; rows: string[][] };
       const outputRows = consolidateRevenueRows(result.rows, propertyName, statementOrder);
       const csv = renderRevenueCsv(outputRows.map((cells) => ({ postingMonth: '', immediate: true, cells })));
-      download(encode(csv), `売上計上_${propertyName.replace(/[\\/:*?"<>|]/g, '_')}_${year}${String(period.month).padStart(2, '0')}_${result.batchId.slice(0, 8)}.csv`);
+      download(encode(csv), `★売上計上_${propertyName.replace(/[\\/:*?"<>|]/g, '_')}_${year}${String(period.month).padStart(2, '0')}.csv`);
       setNotice(`${result.sourceCount}件の請求明細を確定し、${outputRows.length}行の仕訳を出力しました。会計へ連携してください。`);
       await load();
     } catch (reason) { setError(errorMessage(reason, 'CSVを出力できませんでした。')); }
@@ -178,7 +178,6 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
   const toolbar = document.getElementById('revenue-posting-toolbar');
   return <>{toolbar && createPortal(<button className="revenue-posting-export-button" type="button" disabled={loading || busy || (!monthConfirmed.length && !zeroMode && !candidates.length && !dueEntries.length)} onClick={() => void (zeroMode && !monthConfirmed.length ? toggleZeroConfirmation() : monthConfirmed.length ? release() : exportCsv())}>{monthConfirmed.length || zeroConfirmed ? '確定取消' : '確定'}</button>, toolbar)}<section className="revenue-posting-panel">
     {error && <p role="alert" className="revenue-posting-error">{error}</p>}{notice && <p role="status" className="revenue-posting-notice">{notice}</p>}
-    {monthConfirmed.length > 0 && <details><summary>確定済みの請求明細（{monthConfirmed.length}件）</summary><ul>{monthConfirmed.map((source) => <li key={source.id}><span>{source.source_kind === 'spot' ? 'スポット' : '月次'}・{source.invoice_snapshot?.label || source.source_key.slice(0, 18)}・第{source.version}版</span></li>)}</ul></details>}
     {zeroConfirmed && <p>請求額0円として確定済みです。</p>}
   </section></>;
 }
