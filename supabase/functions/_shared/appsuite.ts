@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { resolvePresidentApprovalStatus } from './appsuiteApprovalStatus.ts';
+import { isCancelledApprovalStatus, resolvePresidentApprovalStatus } from './appsuiteApprovalStatus.ts';
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -187,6 +187,7 @@ export async function enrichRingiNumbers(records: AppsuiteRecord[], existing: Ma
       const detail = shouldFetchDetail ? await fetchApprovalDetails(record.app_id, record.data_id) : null;
       const rawPayload = { ...record.raw_payload };
       const hasListPresidentApproval = Object.prototype.hasOwnProperty.call(record.raw_payload, '社長決裁');
+      const hasStoredPresidentApproval = Object.prototype.hasOwnProperty.call(storedPayload, '社長決裁');
       const hasDetailPresidentApproval = detail !== null
         && Object.prototype.hasOwnProperty.call(detail.record, '社長決裁');
       // Some AppSuite forms omit the president decision field from list_data.
@@ -200,13 +201,14 @@ export async function enrichRingiNumbers(records: AppsuiteRecord[], existing: Ma
         detailFieldPresent: hasDetailPresidentApproval,
         detailStatus: detail?.president_approval_status ?? null,
         storedStatus: stored?.president_approval_status ?? null,
+        storedPayloadFieldPresent: hasStoredPresidentApproval,
         storedPayloadStatus: storedPayload['社長決裁'] ? value(storedPayload, '社長決裁') : null,
       });
       enriched[index] = {
         ...record,
         raw_payload: rawPayload,
         ringi_number: record.ringi_number ?? detail?.ringi_number ?? stored?.ringi_number ?? null,
-        president_approval_status: presidentApprovalStatus,
+        president_approval_status: isCancelledApprovalStatus(record.approval_status) ? null : presidentApprovalStatus,
         president_approval_fetched_at: record.president_approval_status !== null || record.raw_payload['社長決裁'] !== undefined || detail
           ? stored?.president_approval_fetched_at ?? new Date().toISOString()
           : stored?.president_approval_fetched_at ?? null,

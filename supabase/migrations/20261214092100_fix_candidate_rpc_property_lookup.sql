@@ -1,4 +1,4 @@
-﻿-- Publish a fresh RPC endpoint after changing the candidate matching logic.
+-- Publish a fresh RPC endpoint after changing the candidate matching logic.
 -- Keep processed references eligible only while their approval is still valid.
 create or replace function public.list_contract_approval_link_candidates_v3(p_lease_contract_id uuid)
 returns table (

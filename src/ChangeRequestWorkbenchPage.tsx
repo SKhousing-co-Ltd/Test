@@ -11,7 +11,7 @@ type ChangeRequestItem = { change_request_item_id: string; entity_type: string; 
 type ChangeRequestComment = { change_request_comment_id: string; body: string; created_at: string };
 type ChangeRequestActionLog = { change_request_action_log_id: string; action_type: string; previous_status: string | null; next_status: string | null; details: JsonObject; performed_by: string | null; created_at: string };
 type SourceRevision = { change_request_source_revision_id: string; previous_payload: JsonObject; next_payload: JsonObject; created_at: string; acknowledged_at: string | null };
-type AppSuiteRecordRef = { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; president_approval_status?: string | null };
+type AppSuiteRecordRef = { appsuite_record_id: string; app_id: string; data_id: string; ringi_number: string | null; approval_status?: string | null; president_approval_status?: string | null };
 type ChangeRequest = {
   change_request_id: string; request_type: string; status: RequestStatus; source_type: string;
   title: string; summary: string | null; source_payload: JsonObject; proposed_payload: JsonObject;
@@ -20,7 +20,7 @@ type ChangeRequest = {
   items?: ChangeRequestItem[]; comments?: ChangeRequestComment[]; action_logs?: ChangeRequestActionLog[]; source_revisions?: SourceRevision[];
   source_record?: AppSuiteRecordRef | null;
 };
-type AccountRole = 'admin' | 'user';
+type AccountRole = 'admin' | 'user' | 'viewer';
 type PropertyOption = { asset_id: string; asset_name: string; is_rent_roll_visible: boolean };
 type TenantOption = { tenant_id: string; tenant_name: string; external_tenant_code: string | null };
 type UnitOption = { unit_id: string; property_id: string; unit_code: string; unit_name: string | null; floor_label: string | null; unit_type: string | null; is_active: boolean };
@@ -81,6 +81,11 @@ const editableFields = [
   ['deposit_amount', '保証金・敷金'], ['security_deposit_amount', '敷金'], ['key_money_amount', '礼金'],
   ['renewal_fee_amount', '更新料'], ['lease_start_date', '契約開始日'], ['lease_end_date', '契約終了日'],
 ] as const;
+const contractOperationFields = [
+  ['tenant_id', '契約者'], ['contract_type', '契約種別'], ['contract_start_date', '契約開始日'],
+  ['contract_end_date', '契約終了日'], ['renewal_terms', '更新条件'], ['payment_terms', '支払条件'], ['notes', '備考'],
+] as const;
+const contractOperationFieldLabels: Record<string, string> = Object.fromEntries(contractOperationFields);
 const statusLabel: Record<string, string> = { open: '要確認', in_review: '確認中', on_hold: '保留', resolved: '確認済み（確定待ち）', applied: '確定済み', excluded: '対象外' };
 const sourceLabels: Record<string, string> = { floor: '階', unit: '取込元の区画表記', tenant_name: '取込元のテナント名', tenant_code: '取込元の請求コード', discriminator: '仮識別子' };
 const formatDate = (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
@@ -99,7 +104,9 @@ const sourceValue = (payload: JsonObject, key: string) => {
 };
 const isEligibleAppsuiteRequest = (request: ChangeRequest) => {
   if (request.source_type !== 'desknets') return true;
-  return !!request.source_record?.ringi_number?.trim() && request.source_record.president_approval_status === '社長決裁済';
+  const approvalStatus = request.source_record?.approval_status ?? '';
+  return !!request.source_record?.ringi_number?.trim() && request.source_record.president_approval_status === '社長決裁済'
+    && !/(?:\u53d6\u6d88|\u53d6\u4e0b)/u.test(approvalStatus);
 };
 const formatAppsuiteSourceValue = (value: unknown): string => {
   if (value === null || value === undefined || value === '') return '';
@@ -641,6 +648,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const sourceTenant = guessSourceTenantName(request.source_payload);
   const sortedContracts = useMemo(() => [...contracts].sort((a, b) => (a.tenant?.tenant_name ?? '').localeCompare(b.tenant?.tenant_name ?? '', 'ja-JP')), [contracts]);
   const contractFilter = useTextFilter(sortedContracts, sourceTenant, (c) => `${c.tenant?.tenant_name ?? ''} ${c.contract_type ?? ''}`);
+  const tenantOperationFilter = useTextFilter(tenants, '', (tenant) => `${tenant.tenant_name} ${tenant.external_tenant_code ?? ''}`);
   const propertyNameById = useMemo(() => new Map(properties.map((p) => [p.asset_id, p.asset_name])), [properties]);
   const activeUnits = useMemo(() => units.filter((unit) => unit.is_active), [units]);
   const unitFilter = useTextFilter(activeUnits, sourceProperty, (u) => `${propertyNameById.get(u.property_id) ?? ''} ${u.floor_label ?? ''} ${u.unit_code} ${u.unit_name ?? ''}`);
@@ -673,6 +681,12 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const [cancelMode, setCancelMode] = useState<'source_only' | 'create_contract_follow_up'>((request.proposed_payload.mode as 'source_only' | 'create_contract_follow_up') ?? 'source_only');
   const [cancelNote, setCancelNote] = useState(String(request.proposed_payload.note ?? ''));
   const [directTargetUnits, setDirectTargetUnits] = useState<ContractUnitOption[]>([]);
+  const operationLabel = (operation: ContractOperation) => operation.field_name
+    ? contractOperationFieldLabels[operation.field_name] ?? operation.field_name
+    : operation.entity_id ?? operation.unit_id ?? operation.action;
+  const operationValueLabel = (operation: ContractOperation) => operation.field_name === 'tenant_id'
+    ? tenants.find((tenant) => tenant.tenant_id === String(operation.value))?.tenant_name ?? String(operation.value)
+    : prettyValue(operation.value);
 
   const targetContractUnits = (directTargetUnits.length ? directTargetUnits : contractUnits).filter((unit) =>
     unit.lease_contract_id === targetContractId || unit.contract?.lease_contract_id === targetContractId,
@@ -807,7 +821,7 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   </section>;
 
   if (request.request_type === 'contract_update' || request.request_type === 'contract_cancellation_review') return <section className="change-card">
-    <h4>契約変更を目視確認して入力</h4><p>申請原文は自動解釈しません。対象と変更値を1件ずつ登録します。</p>
+    <h4>契約変更を目視確認して入力</h4><p>申請原文は自動解釈しません。対象と変更値を1件ずつ登録します。契約者を変更する場合、承継の詳細は稟議を参照するか備考に記載してください。</p>
     <ChecklistBox items={['原文の変更内容を確認します。', '対象契約と変更項目を1件ずつ、契約書原本と照合しながら入力します。', '本システムに対象項目がない場合は理由を記録します。']} />
     <label>対象契約
       <input value={contractFilter.query} onChange={(e) => contractFilter.setQuery(e.target.value)} placeholder="テナント名で絞り込み" />
@@ -826,12 +840,21 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
           {unitFilter.filtered.map((unit) => <option key={unit.unit_id} value={unit.unit_id}>{propertyNameById.get(unit.property_id) ?? '物件未設定'}｜{unit.floor_label ?? '階未設定'}｜{unit.unit_code}</option>)}
         </select>
       </label> : <label>契約区画<select value={operationTarget} onChange={(e) => setOperationTarget(e.target.value)}><option value="">選択してください</option>{targetContractUnits.map((unit) => <option key={unit.lease_contract_unit_id} value={unit.lease_contract_unit_id}>{contractUnitLabel(unit)}</option>)}</select></label>}
-      {(operationKind === 'contract' || operationKind === 'unit') && <label>項目<select value={operationField} onChange={(e) => setOperationField(e.target.value)}>{operationKind === 'contract' ? [['contract_type', '契約種別'], ['contract_start_date', '契約開始日'], ['contract_end_date', '契約終了日'], ['renewal_terms', '更新条件'], ['payment_terms', '支払条件'], ['notes', '備考']].map(([value, label]) => <option value={value} key={value}>{label}</option>) : editableFields.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>}
-      <label>{operationKind === 'unlink' ? '解除効力発生日' : operationKind === 'link' ? '利用開始日' : '反映予定値'}<input inputMode={operationKind === 'unit' && numericContractFields.includes(operationField) ? 'decimal' : undefined} value={operationValue} onChange={(e) => setOperationValue(e.target.value)} onBlur={() => { if (operationKind === 'unit' && numericContractFields.includes(operationField)) setOperationValue(formatNumericInput(operationValue)); }} /></label><button className="secondary-button" onClick={addOperation}>変更を追加</button>
+      {(operationKind === 'contract' || operationKind === 'unit') && <label>項目<select value={operationField} onChange={(e) => { setOperationField(e.target.value); setOperationValue(''); tenantOperationFilter.setQuery(''); }}>{operationKind === 'contract' ? contractOperationFields.map(([value, label]) => <option value={value} key={value}>{label}</option>) : editableFields.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>}
+      {operationKind === 'contract' && operationField === 'tenant_id' ? <label>変更後の契約者
+        <input value={tenantOperationFilter.query} onChange={(e) => tenantOperationFilter.setQuery(e.target.value)} placeholder="契約者名・請求コードで検索" />
+        <select value={operationValue} onChange={(e) => setOperationValue(e.target.value)}>
+          <option value="">契約者を選択してください</option>
+          {operationValue && !tenantOperationFilter.filtered.some((tenant) => tenant.tenant_id === operationValue) && (() => { const selectedTenant = tenants.find((tenant) => tenant.tenant_id === operationValue); return selectedTenant ? <option value={selectedTenant.tenant_id}>{selectedTenant.tenant_name}（{selectedTenant.external_tenant_code || 'コード未設定'}・選択中）</option> : null; })()}
+          {tenantOperationFilter.filtered.map((tenant) => <option key={tenant.tenant_id} value={tenant.tenant_id}>{tenant.tenant_name}（{tenant.external_tenant_code || 'コード未設定'}）</option>)}
+        </select>
+      </label> : <label>{operationKind === 'unlink' ? '解除効力発生日' : operationKind === 'link' ? '利用開始日' : '反映予定値'}<input inputMode={operationKind === 'unit' && numericContractFields.includes(operationField) ? 'decimal' : undefined} value={operationValue} onChange={(e) => setOperationValue(e.target.value)} onBlur={() => { if (operationKind === 'unit' && numericContractFields.includes(operationField)) setOperationValue(formatNumericInput(operationValue)); }} /></label>}
+      {operationKind === 'contract' && operationField === 'tenant_id' && <p className="muted">契約者は選択した名義に置き換わります。承継の詳細は関連稟議を参照するか、備考に記載してください。</p>}
+      <button className="secondary-button" onClick={addOperation}>変更を追加</button>
     </div>
     {operationKind === 'unit' && ['monthly_rent_amount', 'monthly_common_charge_amount'].includes(operationField) && <label>適用開始日<input type="date" value={operationEffectiveDate} onChange={(e) => setOperationEffectiveDate(e.target.value)} /></label>}
-    <ChangeSummary rows={operations.map((op) => ({ label: op.field_name ?? op.entity_id ?? op.unit_id ?? op.action, before: op.action, after: `${prettyValue(op.value)}${op.effective_date ? `（適用開始日：${op.effective_date}）` : ''}` }))} />
-    <ol>{operations.map((operation, index) => <li key={`${operation.action}-${index}`}>{operation.action}｜{operation.field_name ?? operation.entity_id ?? operation.unit_id}｜{prettyValue(operation.value)}{operation.effective_date ? `（適用開始日：${operation.effective_date}）` : ''} <button className="text-button" onClick={() => setOperations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>削除</button></li>)}</ol>
+    <ChangeSummary rows={operations.map((op) => ({ label: operationLabel(op), before: op.action, after: `${operationValueLabel(op)}${op.effective_date ? `（適用開始日：${op.effective_date}）` : ''}` }))} />
+    <ol>{operations.map((operation, index) => <li key={`${operation.action}-${index}`}>{operation.action}｜{operationLabel(operation)}｜{operationValueLabel(operation)}{operation.effective_date ? `（適用開始日：${operation.effective_date}）` : ''} <button className="text-button" onClick={() => setOperations((current) => current.filter((_, itemIndex) => itemIndex !== index))}>削除</button></li>)}</ol>
     <label>本システムに対象項目がない場合の理由<textarea value={noSystemReason} onChange={(e) => setNoSystemReason(e.target.value)} placeholder="例：連帯保証人は本システムの管理対象外。契約原本側で確認済み。" /></label>
     <ActionButton className="secondary-button" onClick={() => void saveUpdate()} disabled={working} label="目視確認結果を保存" hint="入力内容を保存します。正本データはまだ変更されません。" />
   </section>;
@@ -917,9 +940,9 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     const { data: { user } } = await client.auth.getUser();
     const activeUserId = user?.id ?? null;
     setCurrentUserId(activeUserId);
-    if (role === 'user' && !activeUserId) { setLoading(false); setError('ログイン利用者を確認できません。再度ログインしてください。'); return; }
+    if (role !== 'admin' && !activeUserId) { setLoading(false); setError('ログイン利用者を確認できません。再度ログインしてください。'); return; }
     let visibleAssigneeIds = activeUserId ? [activeUserId] : [];
-    if (role === 'user') {
+    if (role !== 'admin') {
       const { data: departmentAssignees, error: departmentAssigneeError } = await client.rpc('current_account_department_user_ids');
       if (departmentAssigneeError) {
         setLoading(false);
@@ -931,10 +954,10 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         ...(activeUserId ? [activeUserId] : []),
       ].filter(Boolean))];
     }
-    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, source_appsuite_record_id, target_appsuite_record_id, lease_contract_id, row_version, updated_at, assigned_to, appsuite_code, classification_category, source_change_pending, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value, validation_status, validation_message, import_issue:rent_roll_import_issue(source_file_name, source_sheet_name, source_row_number)), comments:change_request_comment(change_request_comment_id, body, created_at), action_logs:change_request_action_log(change_request_action_log_id, action_type, previous_status, next_status, details, performed_by, created_at), source_revisions:change_request_source_revision(change_request_source_revision_id, previous_payload, next_payload, created_at, acknowledged_at)';
+    const selectFields = 'change_request_id, request_type, status, source_type, title, summary, source_payload, proposed_payload, source_appsuite_record_id, target_appsuite_record_id, lease_contract_id, row_version, updated_at, assigned_to, appsuite_code, classification_category, source_change_pending, source_record:appsuite_record!source_appsuite_record_id(appsuite_record_id, app_id, data_id, ringi_number, approval_status, president_approval_status), items:change_request_item(change_request_item_id, entity_type, entity_id, field_name, current_value, proposed_value, validation_status, validation_message, import_issue:rent_roll_import_issue(source_file_name, source_sheet_name, source_row_number)), comments:change_request_comment(change_request_comment_id, body, created_at), action_logs:change_request_action_log(change_request_action_log_id, action_type, previous_status, next_status, details, performed_by, created_at), source_revisions:change_request_source_revision(change_request_source_revision_id, previous_payload, next_payload, created_at, acknowledged_at)';
     const loadStatusRows = (statuses: string[]) => fetchAllPages<ChangeRequest>((from, to) => {
       let query = client.from('change_request').select(selectFields).in('status', statuses);
-      if (role === 'user') query = query.in('assigned_to', visibleAssigneeIds);
+      if (role !== 'admin') query = query.in('assigned_to', visibleAssigneeIds);
       return query.order('change_request_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<ChangeRequest>>;
     });
     const activeResult = await loadStatusRows([...ACTIVE_REQUEST_STATUSES]);
@@ -945,7 +968,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         .in('status', statuses).eq('source_type', 'desknets')
         .eq('source_record.president_approval_status', '社長決裁済')
         .not('source_record.ringi_number', 'is', null).neq('source_record.ringi_number', '');
-      if (role === 'user') {
+      if (role !== 'admin') {
         otherQuery = otherQuery.in('assigned_to', visibleAssigneeIds);
         appsuiteQuery = appsuiteQuery.in('assigned_to', visibleAssigneeIds);
       }
@@ -1453,6 +1476,22 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     if (statusError) { setError(`状態を更新できませんでした: ${statusError.message}`); return; }
     setMessage(status === 'on_hold' ? '保留にしました。' : '対象外にしました。'); await loadRequests();
   };
+  const completeContractCreateWithoutLink = async () => {
+    if (!selected || !supabase || selected.request_type !== 'contract_create') return;
+    const note = window.prompt('契約を作成せず完了する理由を入力してください。');
+    if (note === null || !note.trim()) return;
+    if (!window.confirm('契約を作成せず、稟議を「紐づけ不要」として完了します。よろしいですか？')) return;
+    setWorking(true); setError('');
+    const { error: completeError } = await supabase.rpc('complete_contract_create_without_link', {
+      p_change_request_id: selected.change_request_id,
+      p_expected_row_version: selected.row_version,
+      p_note: note.trim(),
+    });
+    setWorking(false);
+    if (completeError) { setError(`契約を作成せず完了できませんでした: ${completeError.message}`); return; }
+    setMessage('契約を作成せず完了し、稟議を「紐づけ不要」として記録しました。');
+    await loadRequests();
+  };
   const updateItem = async () => {
     if (!selected || !supabase || !itemUnitId || !itemValue.trim()) { setError('対象区画・項目・反映予定の値を入力してください。'); return; }
     const existing = selected.items?.find((item) => item.field_name === itemField && item.entity_id === itemUnitId) ?? selected.items?.find((item) => !item.field_name && item.validation_status !== 'valid');
@@ -1698,6 +1737,9 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
             <ActionButton className="primary-button" onClick={() => void completeLinkedContract()} disabled={working || verifiedLinkIds.length !== workflowLinks.length || ['tenant', 'property', 'unit', 'period'].some((field) => !confirmedFields[field]) || !reconciliationNote.trim()} label={working ? '処理中…' : '既存契約との照合を確定して完了'} hint="照合結果と全リンクを記録し、対応依頼とAppSuiteの処理を完了します。" />
           </>}
         </section>}
+        {selected.request_type === 'contract_create' && (editable || canApplyResolved) && !selected.lease_contract_id && !isLinkedContractCreate && !isContractCreateLinkLoading && <footer className="change-actions">
+          <ActionButton className="secondary-button" onClick={() => void completeContractCreateWithoutLink()} disabled={working} label="契約を作成せず完了" hint="理由を記録し、対応依頼を対象外にして、稟議棚卸しを「紐づけ不要」にします。契約は作成しません。" />
+        </footer>}
         {isParkingFeeRequest ? <ParkingFeeRequestEditor key={`${selected.change_request_id}-${selected.row_version}`} request={selected} contractUnits={contractUnits} role={role} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} onHold={() => setStatus('on_hold')} /> : null}
         {isTenantPaymentImport && <GlobalPaymentImportPage key={selected.change_request_id} canEdit={editable} initialJournalMonth={String(selected.source_payload.journal_month ?? '')} onImported={() => { setMessage('仕訳日記帳を取り込み、対応依頼を完了しました。'); void loadRequests(); }} />}
         {isContractDeadlineRequest && editable ? <ContractDeadlineRequestEditor key={`${selected.change_request_id}-${selected.row_version}-${selectedContract?.row_version ?? 'loading'}-${contractUnits.length}`} request={selected} contract={selectedContract} contractUnits={contractUnits} role={role} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} onHold={() => setStatus('on_hold')} /> : null}
