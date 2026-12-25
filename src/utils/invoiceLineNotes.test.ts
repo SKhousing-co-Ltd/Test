@@ -21,3 +21,8 @@ test('当月限りの備考も、同月の再生成時には残す', () => {
   assert.equal(result.rows[0].values[20], '当月限り');
   assert.equal(result.rows[0].lineNoteRepeat, false);
 });
+
+test('検針の紐付け階を変更したら保存済みの旧階数を引き継がない', () => {
+  assert.equal(inheritInvoiceLineNotes(sheet([row('6階')]), sheet([row('5階')]), true).rows[0].values[20], '6階');
+  assert.equal(inheritInvoiceLineNotes(sheet([row('6階')]), sheet([row('6階 5階')]), true).rows[0].values[20], '6階');
+});

@@ -18,6 +18,10 @@ export function inheritInvoiceLineNotes(sheet: InvoiceSheet, previous: InvoiceSh
     if (!inherited) return row;
     used.set(key, index + 1);
     const configured = row.values[20]?.trim() ?? '';
+    // 検針の分割行に設定された階数は検針契約から再生成される。確定を解除して
+    // 紐付け先を変えた場合、保存済みの旧階数を手入力備考として追加しない。
+    if (row.id.includes(':meter') && /^(?:(?:B?\d+|地下\d+)階?\s*)+$/.test(inherited.text))
+      return row;
     if (configured && (inherited.text === configured || inherited.text.startsWith(`${configured} `)))
       return { ...row, lineNoteRepeat: inherited.repeat };
     const values = [...row.values];
