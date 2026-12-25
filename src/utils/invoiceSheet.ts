@@ -73,6 +73,7 @@ export type AnnualBillingRow = {
   periodStart?: string;
   periodEnd?: string;
   billedMonth?: string;
+  recognizeOnInvoice?: boolean;
 };
 export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; lineNoteRepeat?: boolean; manualPeriodOffset?: number | null; settlementUnitId?: string; sourceAssetId?: string; sourceRowId?: string; sourceSpotId?: string; billedByAssetId?: string; sourceContractId?: string; depositId?: string; guaranteeFeeId?: string; garageCertificateRecordId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string }; annualBilling?: AnnualBillingRow };
 
@@ -310,9 +311,9 @@ export type SpotInvoice = {
   rows: InvoiceRow[];
 };
 export type BuiltInvoiceSheet = { sheet: InvoiceSheet; duePatterns: DuePattern[]; periodPatterns: PeriodPattern[]; meterNotice: string; termsNotice: string };
-const termsColumns = 'lease_contract_id, due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, prorate_on_move_out';
+const termsColumns = 'lease_contract_id, due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, recognize_on_invoice, prorate_on_move_out';
 const dueKey = (terms: BillingTerms) => `${terms.due_month_offset}:${terms.due_day_of_month}:${terms.due_holiday_adjustment}`;
-const periodKey = (terms: BillingTerms) => `${terms.period_month_offset}:${terms.is_annual_billing}:${terms.annual_billing_month}:${terms.annual_start_offset}`;
+const periodKey = (terms: BillingTerms) => `${terms.period_month_offset}:${terms.is_annual_billing}:${terms.annual_billing_month}:${terms.annual_start_offset}:${terms.recognize_on_invoice === true}`;
 
 // レントロールの固定費と検針データから、請求書作成の内容を組み立てます（保存した内容は使いません）。
 export async function buildInvoiceSheet(client: SupabaseClient, propertyId: string, propertyName: string, calendarYear: number, month: number): Promise<BuiltInvoiceSheet> {
@@ -684,7 +685,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
         const billedYear = annualBillingYearForMonth(calendarYear, month, billedMonth, startOffset);
         const annualRange = periodRange(billedYear, billedMonth, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
         const noteSuffix = calendarYear * 12 + month < billedYear * 12 + billedMonth ? '請求予定' : '請求済';
-        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, noteSuffix), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end, billedMonth: `${billedYear}-${String(billedMonth).padStart(2, '0')}-01` } }];
+        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, noteSuffix), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end, billedMonth: `${billedYear}-${String(billedMonth).padStart(2, '0')}-01`, ...(terms.recognize_on_invoice ? { recognizeOnInvoice: true } : {}) } }];
       }
 
       const startOffset = terms.annual_start_offset ?? 1;
@@ -701,7 +702,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       ensureAnnualPattern(prepaidId, '年払い（前受金11カ月分）', startOffset + 1, startOffset + 11);
       const range = periodRangeByPattern[`terms-period:${startOffset}:${startOffset + 11}`] ?? periodRange(calendarYear, month, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
       ensureAnnualPattern(`terms-period:${startOffset}:${startOffset + 11}`, '年払い・12カ月分', startOffset, startOffset + 11);
-      return [{ id: `${key}:annual-charge`, name, ...common, unitPrice: yen.format(amount), note: annualNote(range.start, range.end, '（年払い）'), amount: amount * 12, periodPatternId: `terms-period:${startOffset}:${startOffset + 11}`, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 12, periodStart: range.start, periodEnd: range.end, billedMonth: `${calendarYear}-${String(month).padStart(2, '0')}-01` } }];
+      return [{ id: `${key}:annual-charge`, name, ...common, unitPrice: yen.format(amount), note: annualNote(range.start, range.end, '（年払い）'), amount: amount * 12, periodPatternId: `terms-period:${startOffset}:${startOffset + 11}`, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 12, periodStart: range.start, periodEnd: range.end, billedMonth: `${calendarYear}-${String(month).padStart(2, '0')}-01`, ...(terms.recognize_on_invoice ? { recognizeOnInvoice: true } : {}) } }];
     });
     const annualNet = fixedLineSpecs.filter((line) => line.annualBilling?.role !== 'recognition' && line.annualBilling).reduce((sum, line) => sum + line.amount, 0);
     if (annualNet > 0) annualBillingAllocations.push({ invoiceKey, ...splitAnnualBillingTotals(annualNet) });
@@ -847,7 +848,7 @@ export function statementRows(rows: InvoiceRow[]): StatementRow[] {
 export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string): StatementRow[] {
   const byInvoice = new Map(statementRows(rows).map((row) => [row.key, row]));
   const annualByInvoice = new Map<string, InvoiceRow[]>();
-  for (const row of rows) if (row.annualBilling && row.annualBilling.role !== 'prepaid') annualByInvoice.set(row.invoiceKey, [...(annualByInvoice.get(row.invoiceKey) ?? []), row]);
+  for (const row of rows) if (row.annualBilling && row.annualBilling.role !== 'prepaid' && !row.annualBilling.recognizeOnInvoice) annualByInvoice.set(row.invoiceKey, [...(annualByInvoice.get(row.invoiceKey) ?? []), row]);
   const [year, month] = billingMonth.slice(0, 7).split('-').map(Number);
   return [...annualByInvoice].flatMap(([invoiceKey, lines]) => {
     const start = lines.map((line) => (line.annualBilling?.periodStart ?? line.values[20])?.match(/^(\d{4})[/-](\d{1,2})[/-]\d{1,2}/) ?? line.values[10]?.match(/^(\d{4})\/(\d{1,2})\/\d{1,2}～/)).find(Boolean);

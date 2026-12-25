@@ -3,7 +3,7 @@ import { termsPeriod, type BillingTerms } from './billingDates.ts';
 
 export type RevenueAccount = { charge_type_name: string; is_fixed_charge: boolean; revenue_account_code: string | null; revenue_subaccount_code: string | null };
 export type JournalEntry = { postingMonth: string; immediate: boolean; cells: string[] };
-export type PostingSource = { sourceKind: 'monthly' | 'spot'; sourceKey: string; rows: InvoiceRow[]; sheet: InvoiceSheet; billingMonth: string; issuedOn: string; propertyCode: string; propertyName: string; contractPeriod?: Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'> };
+export type PostingSource = { sourceKind: 'monthly' | 'spot'; sourceKey: string; rows: InvoiceRow[]; sheet: InvoiceSheet; billingMonth: string; issuedOn: string; propertyCode: string; propertyName: string; contractPeriod?: Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset' | 'recognize_on_invoice'> };
 export const mirokuHeaders = ['伝票日付','借方科目コード','借方科目別補助コード','借方部門コード','借方取引先コード','借方銀行コード','借方ｾｸﾞﾒﾝﾄ1コード','(コクヨ)借方消費税コード','(コクヨ)借方消費税率区分','(コクヨ)借方金額','(コクヨ)借方消費税額','期日','貸方科目コード','貸方科目別補助コード','貸方部門コード','貸方取引先コード','貸方銀行コード','貸方ｾｸﾞﾒﾝﾄ1コード','(コクヨ)貸方消費税コード','(コクヨ)貸方消費税率区分','(コクヨ)貸方金額','(コクヨ)貸方消費税額','摘要','ダミー項目','伝票NO','仕訳入力形式','(コクヨ)借方外税同時入力区分','(コクヨ)貸方外税同時入力区分','','','○'];
 const isoDate = (value: string) => {
   const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value);
@@ -93,7 +93,7 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
   calculated.forEach((row, index) => {
     const net = parseAmount(row.values[15])!;
     const gross = net + taxes[index];
-    if (!gross && row.annualBilling?.role === 'recognition' && row.annualBilling.billedMonth && billMonth < row.annualBilling.billedMonth) {
+    if (!gross && row.annualBilling?.role === 'recognition' && !row.annualBilling.recognizeOnInvoice && !source.contractPeriod?.recognize_on_invoice && row.annualBilling.billedMonth && billMonth < row.annualBilling.billedMonth) {
       const periodStart = row.annualBilling.periodStart;
       const first = periodStart ? month(periodStart) : '';
       const recognitionIndex = first ? (Number(billMonth.slice(0, 4)) - Number(first.slice(0, 4))) * 12 + Number(billMonth.slice(5, 7)) - Number(first.slice(5, 7)) : -1;
@@ -118,6 +118,10 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
     const span = (Number(range.end.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + Number(range.end.slice(5, 7)) - Number(start.slice(5, 7)) + 1;
     const note = postingNote(source.propertyName, invoice.values[2] || row.tenantName);
     if (row.depositId) { entries.push(journal(issueDate, '1530', '', credit, creditSub, gross, code, source.propertyCode, note, true)); return; }
+    if (row.annualBilling?.recognizeOnInvoice || (!row.annualBilling && !source.contractPeriod?.is_annual_billing && source.contractPeriod?.recognize_on_invoice)) {
+      entries.push(journal(source.issuedOn, '1530', '', credit, creditSub, gross, code, source.propertyCode, note, true));
+      return;
+    }
     if (span < 1 || (span > 1 && (span !== 12 || start < billMonth && !row.annualBilling))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
     if (span === 12) {
       const baseNet = Math.floor(net / 12); const baseTax = Math.floor(taxes[index] / 12);

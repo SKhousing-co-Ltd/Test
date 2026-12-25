@@ -82,9 +82,9 @@ export const isNonBusinessDay = (date: Date) => date.getDay() === 0 || date.getD
 // 請求期間：前月分/当月分/翌月分。年払いは請求月を基準とする開始月から12か月分です。
 export type BillingTerms = {
   due_month_offset: number; due_day_of_month: number; due_holiday_adjustment: 'previous' | 'next';
-  period_month_offset: number; is_annual_billing: boolean; annual_billing_month: number | null; annual_start_offset: number | null;
+  period_month_offset: number; is_annual_billing: boolean; annual_billing_month: number | null; annual_start_offset: number | null; recognize_on_invoice?: boolean;
 };
-export const defaultBillingTerms: BillingTerms = { due_month_offset: 0, due_day_of_month: 0, due_holiday_adjustment: 'previous', period_month_offset: 1, is_annual_billing: false, annual_billing_month: null, annual_start_offset: null };
+export const defaultBillingTerms: BillingTerms = { due_month_offset: 0, due_day_of_month: 0, due_holiday_adjustment: 'previous', period_month_offset: 1, is_annual_billing: false, annual_billing_month: null, annual_start_offset: null, recognize_on_invoice: false };
 
 // 入金期日を土日祝を避けて決めます。
 export function termsDueDate(year: number, month: number, terms: Pick<BillingTerms, 'due_month_offset' | 'due_day_of_month' | 'due_holiday_adjustment'>): string {

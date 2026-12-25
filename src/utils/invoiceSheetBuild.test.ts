@@ -404,6 +404,16 @@ test('年払い請求は前年の12か月も翌年の12か月も選べる', asyn
   assert.equal(future.rows[0].values[10], '2027/1/1～2027/12/31分');
 });
 
+test('請求月一括計上の年払いは月次計上表に載せない', async () => {
+  const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 6, annual_start_offset: -11, recognize_on_invoice: true })] };
+  const july = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 7)).sheet.rows;
+  assert.equal(july[0].annualBilling?.recognizeOnInvoice, true);
+  assert.deepEqual(annualRecognitionRows(july, '2026-07-01'), []);
+  const june = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2027, 6)).sheet.rows;
+  assert.equal(june[0].annualBilling?.recognizeOnInvoice, true);
+  assert.deepEqual(annualRecognitionRows(june, '2027-06-01'), []);
+});
+
 test('翌年6月後払いの年払いは前年7月から毎月の計上表に載る', async () => {
   const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 6, annual_start_offset: -11 })] };
   const july = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 7)).sheet.rows;

@@ -10,7 +10,7 @@ import './RevenuePostingPanel.css';
 
 type Candidate = PostingSource & { label: string };
 type Confirmed = { id: string; source_kind: string; source_key: string; billing_month: string; confirmed_at: string; version: number; released_at: string | null; invoice_snapshot: { label?: string } | null };
-type ContractPeriod = Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'>;
+type ContractPeriod = Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset' | 'recognize_on_invoice'>;
 type RentRollContract = { tenant_id: string | null; lease_contract_id: string | null };
 const keyOf = (source: { sourceKind: string; sourceKey: string }) => `${source.sourceKind}:${source.sourceKey}`;
 const issuedOn = (timestamp: string | undefined) => timestamp && !Number.isNaN(Date.parse(timestamp)) ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(timestamp)) : '';
@@ -68,13 +68,13 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
         const ids = contractIdsByTenant.get(row.tenant_id) ?? new Set<string>(); ids.add(row.lease_contract_id); contractIdsByTenant.set(row.tenant_id, ids);
       }
       const contractIds = [...new Set([...contractIdsByTenant.values()].flatMap((ids) => [...ids]))];
-      const termsResult = contractIds.length ? await client.from('lease_contract').select('lease_contract_id,period_month_offset,is_annual_billing,annual_billing_month,annual_start_offset').in('lease_contract_id', contractIds) : { data: [], error: null };
+      const termsResult = contractIds.length ? await client.from('lease_contract').select('lease_contract_id,period_month_offset,is_annual_billing,annual_billing_month,annual_start_offset,recognize_on_invoice').in('lease_contract_id', contractIds) : { data: [], error: null };
       if (termsResult.error) throw new Error(`契約の請求期間を読み込めませんでした: ${termsResult.error.message}`);
       const termsById = new Map((termsResult.data as Array<ContractPeriod & { lease_contract_id: string }>).map((row) => [row.lease_contract_id, row]));
       const contractPeriodFor = (tenantId: string, invoiceRows: InvoiceRow[]): ContractPeriod | undefined => {
         const annual = invoiceRows.some((row) => row.annualBilling);
         const terms = [...(contractIdsByTenant.get(tenantId) ?? [])].map((id) => termsById.get(id)).filter((row): row is ContractPeriod & { lease_contract_id: string } => row !== undefined && row.is_annual_billing === annual);
-        if (new Set(terms.map((row) => JSON.stringify([row.period_month_offset, row.is_annual_billing, row.annual_billing_month, row.annual_start_offset]))).size > 1) throw new Error('同じテナントの契約に異なる請求期間が設定されています。契約情報を確認してください。');
+        if (new Set(terms.map((row) => JSON.stringify([row.period_month_offset, row.is_annual_billing, row.annual_billing_month, row.annual_start_offset, row.recognize_on_invoice]))).size > 1) throw new Error('同じテナントの契約に異なる請求期間または売上計上設定があります。契約情報を確認してください。');
         return terms[0];
       };
       const active = ((sources.data ?? []) as Confirmed[]).filter((row) => !row.released_at);
@@ -88,7 +88,7 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
         let annualSourceSheet = sheet;
         if (saved) try { annualSourceSheet = (await buildInvoiceSheet(client, propertyId, propertyName, year, period.month)).sheet; } catch { /* 保存済み請求書は引き続き表示する。 */ }
         const annualMetadata = new Map(annualSourceSheet.rows.filter((row) => row.annualBilling?.billedMonth).map((row) => [`${row.invoiceKey}:${row.chargeType}`, row.annualBilling!]));
-        for (const row of physicalRows) if (row.annualBilling && !row.annualBilling.billedMonth) row.annualBilling = { ...row.annualBilling, ...annualMetadata.get(`${row.invoiceKey}:${row.chargeType}`) };
+        for (const row of physicalRows) if (row.annualBilling) row.annualBilling = { ...row.annualBilling, ...annualMetadata.get(`${row.invoiceKey}:${row.chargeType}`) };
         const linkedAssetIds = [...new Set(sheet.rows.map((row) => row.billedByAssetId).filter((id): id is string => Boolean(id)))];
         const linkedSheets = await Promise.all(linkedAssetIds.map((id) => loadSavedInvoiceSheet(client, id, year, period.month)));
         const issuedCrossContracts = new Map<string, string>();

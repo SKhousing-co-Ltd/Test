@@ -190,7 +190,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
       }
       const { data, error: loadError } = await supabase
         .from('lease_contract')
-        .select('due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, prorate_on_move_out, garage_certificate_fee_amount')
+        .select('due_month_offset, due_day_of_month, due_holiday_adjustment, period_month_offset, is_annual_billing, annual_billing_month, annual_start_offset, recognize_on_invoice, prorate_on_move_out, garage_certificate_fee_amount')
         .eq('lease_contract_id', leaseContractId)
         .maybeSingle();
       if (cancelled) return;
@@ -278,6 +278,19 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
       return;
     }
     setBillingTerms(next);
+  };
+
+  const updateRecognitionTiming = async (enabled: boolean) => {
+    const leaseContractId = detail?.contract.lease_contract_id;
+    if (!supabase || !canEditBillingTerms || !billingTerms || !leaseContractId) return;
+    setSavingBillingTerms(true);
+    setBillingError('');
+    const { error: saveError } = await supabase.rpc('set_lease_contract_recognize_on_invoice', {
+      p_lease_contract_id: leaseContractId, p_recognize_on_invoice: enabled,
+    });
+    setSavingBillingTerms(false);
+    if (saveError) setBillingError(`売上計上設定を更新できませんでした: ${saveError.message}`);
+    else setBillingTerms({ ...billingTerms, recognize_on_invoice: enabled });
   };
 
   const updateAdditionalBillingTerms = async (patch: Partial<typeof additionalBillingTerms>) => {
@@ -443,6 +456,10 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
               <select id="move-out-proration" value={additionalBillingTerms.prorate_on_move_out ? 'yes' : 'no'} disabled={disabled} onChange={(event) => void updateAdditionalBillingTerms({ prorate_on_move_out: event.target.value === 'yes' })}>
                 <option value="no">しない</option><option value="yes">する</option>
               </select>
+            </div>
+            <div className="billing-terms-field">
+              <span className="billing-terms-label">売上計上</span>
+              <label className="billing-terms-check"><input type="checkbox" checked={terms.recognize_on_invoice === true} disabled={disabled} onChange={(event) => void updateRecognitionTiming(event.target.checked)} />請求月に一括で売上計上する</label>
             </div>
             {isParkingContract && <div className="billing-terms-field">
               <label className="billing-terms-label" htmlFor="garage-certificate-fee">車庫証明発行手数料（税抜）</label>

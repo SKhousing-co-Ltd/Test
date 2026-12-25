@@ -12,6 +12,27 @@ function source(net: number, periodStart: string, periodEnd: string, tax = true)
 }
 const simplified = (entries: ReturnType<typeof buildRevenueEntries>) => entries.map((entry) => ({ date: entry.cells[0], debit: entry.cells[1], credit: entry.cells[12], sub: entry.cells[13], amount: Number(entry.cells[9]), immediate: entry.immediate }));
 
+test('請求月に一括計上すると年払いも発行日に全額を売上計上する', () => {
+  const input = source(1200000, '2026-12-01', '2027-11-30');
+  input.issuedOn = '2026-11-15';
+  input.rows[0].annualBilling = { role: 'current_month', monthlyNetAmount: 100000, accountingNetAmount: 1200000, recognizeOnInvoice: true };
+  assert.deepEqual(simplified(buildRevenueEntries(input, accounts)).map((row) => [row.date, row.debit, row.credit, row.amount]), [['2026/11/15', '1530', '4100', 1320000]]);
+});
+
+test('請求月に一括計上すると翌月分も発行日に売上計上する', () => {
+  const input = source(10000, '2026-12-01', '2026-12-31');
+  input.issuedOn = '2026-11-15';
+  input.contractPeriod = { period_month_offset: 1, is_annual_billing: false, annual_billing_month: null, annual_start_offset: null, recognize_on_invoice: true };
+  assert.deepEqual(simplified(buildRevenueEntries(input, accounts)).map((row) => [row.date, row.debit, row.credit, row.amount]), [['2026/11/15', '1530', '4100', 11000]]);
+});
+
+test('一括計上日は請求月より前でも請求書発行日を使う', () => {
+  const input = source(10000, '2026-12-01', '2026-12-31');
+  input.issuedOn = '2026-10-20';
+  input.contractPeriod = { period_month_offset: 1, is_annual_billing: false, annual_billing_month: null, annual_start_offset: null, recognize_on_invoice: true };
+  assert.equal(buildRevenueEntries(input, accounts)[0].cells[0], '2026/10/20');
+});
+
 test('ミロク CSV は見本と同じ31列で、取引先と物件コードを両側に出す', () => {
   const entries = buildRevenueEntries(source(10000, '2026-11-01', '2026-11-30'), accounts);
   assert.equal(mirokuHeaders.length, 31);
