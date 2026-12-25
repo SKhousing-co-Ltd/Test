@@ -385,9 +385,7 @@ export function calculateRow(row: ContractRow, index: number, tenantId: string, 
   const roundAmount = (value: number) => applyRounding(value, 1, row.amountRoundingMode);
   const categories: CategoryResult[] = building.categories.filter((category) => category.billable && building.categoryBillingActive?.[category.id] !== false).map((category) => {
     const subItems = building.subItems.filter((subItem) => subItem.categoryId === category.id)
-      .map((subItem) => row.categoryBillable[category.id] === false
-        ? { subItem, meters: [], usage: 0, amount: 0, groups: [] }
-        : calculateSubItem(subItem, category, row, tenantId, index, meters, building.taxRate, ratioOf(subItem.id), building));
+      .map((subItem) => calculateSubItem(subItem, category, row, tenantId, index, meters, building.taxRate, ratioOf(subItem.id), building));
     return { category, subItems, usage: subItems.reduce((sum, item) => sum + item.usage, 0), amount: subItems.reduce((sum, item) => sum + item.amount, 0) };
   });
 
@@ -442,7 +440,6 @@ function tenantInvoiceLines(result: TenantResult, building: BuildingConfig): Arr
   return result.rows.flatMap((row) => {
     const shared = { meterReadingContractId: row.row.id, tenantId: result.tenant.id, tenantName: result.tenant.name, invoiceNo: result.tenant.invoiceSplitByUnit ? row.row.invoiceNo : 1 };
     const subItems = row.categories.flatMap((category) => {
-      if (row.row.categoryBillable[category.category.id] === false) return [];
       return category.subItems.filter((item) => row.row.billable[item.subItem.id]).flatMap((item) => {
       const separate = item.subItem.kind === 'custom' && !item.subItem.isMonthlyFixed
         && (item.subItem.invoiceByMeterTag || item.meters.some((meter) => meter.invoiceLineItemId));
@@ -463,7 +460,7 @@ function tenantInvoiceLines(result: TenantResult, building: BuildingConfig): Arr
       }));
       });
     });
-    const surcharges = row.surcharges.filter((item) => row.row.categoryBillable[item.surcharge.categoryId] !== false).map((item) => ({
+    const surcharges = row.surcharges.map((item) => ({
       ...shared, category: item.surcharge.categoryId, sourceId: item.surcharge.id, lineItemId: item.surcharge.lineItemId || null, sourceName: item.surcharge.name,
       // 増額分は請求しますが、単価は請求書に載せません（数量・金額だけ出します）。
       usage: item.usage, unit: unitOf(item.surcharge.categoryId), unitPrice: null, amount: item.amount, periodPatternId: item.surcharge.periodPatternId, isMeterCalculated: false,

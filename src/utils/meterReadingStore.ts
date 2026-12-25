@@ -670,7 +670,7 @@ export async function saveMeterReading(
   check(await client.from('meter_reading_contract').upsert(next.tenants.flatMap((tenant) => tenant.rows.map((row, index) => ({
     meter_reading_contract_id: row.id, asset_id: assetId, tenant_id: tenant.id, row_no: index + 1,
     invoice_number: tenant.invoiceSplitByUnit ? row.invoiceNo : 1,
-    electric_billable: row.categoryBillable.electric, water_billable: row.categoryBillable.water, gas_billable: row.categoryBillable.gas,
+    electric_billable: true, water_billable: true, gas_billable: true,
     surcharge_billable: Object.fromEntries(next.building.surcharges.map((item) => [item.id, row.billable[item.id] !== false])),
     electric_sum_mode: row.sumMode.electric, water_sum_mode: row.sumMode.water, gas_sum_mode: row.sumMode.gas,
     amount_rounding_mode: contractRounding.get(row.id) ?? 'floor', note: row.note || null,
@@ -886,7 +886,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
   // KANAMETERで確定済みの月は、旧検針画面用のスナップショットを組み立てず、
   // KANAME連携用に保存された確定明細を直接使用します。
   if (currentMonth?.status === 'confirmed') {
-    const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, contractBillingResult, categoryResult] = await Promise.all([
+    const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, categoryResult] = await Promise.all([
       loadConfirmedAmounts(client, assetId, year, month),
       client.from('asset_meter_sub_item')
         .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, asset_meter_date_setting_id, invoice_display_unit, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
@@ -898,9 +898,6 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       client.from('lease_contract_billing_unit_meter_term').select('lease_contract_billing_unit_id, asset_meter_sub_item_id, show_unit_price_on_invoice, show_usage_on_invoice'),
       client.from('lease_contract_unit').select('lease_contract_unit_id, contract:lease_contract(tenant_id), unit:unit_master!inner(property_id)').eq('unit.property_id', assetId),
       client.from('lease_contract_billing_unit').select('lease_contract_billing_unit_id, contract:lease_contract(tenant_id), members:lease_contract_billing_unit_member(contractUnit:lease_contract_unit(unit:unit_master(property_id)))'),
-      client.from('meter_reading_contract')
-        .select('meter_reading_contract_id, electric_billable, water_billable, gas_billable, surcharge_billable, items:meter_reading_contract_item(asset_meter_sub_item_id, is_billable)')
-        .eq('asset_id', assetId),
       client.from('asset_meter_category_setting').select('category, separate_invoice_lines').eq('asset_id', assetId),
     ]);
     if (categoryResult.error) throw new Error(`分類設定を読み込めませんでした: ${categoryResult.error.message}`);
@@ -910,7 +907,6 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     const customDatesResult = await client.from('meter_reading_month_date').select('billing_month,asset_meter_date_setting_id,meter_date').eq('asset_id', assetId).in('billing_month', [billingMonth, previousMonth, comparisonMonth]);
     if (customDatesResult.error) throw new Error(`検針日の設定を読み込めませんでした: ${customDatesResult.error.message}`);
     const customDates = new Map((customDatesResult.data ?? []).map((row) => [`${row.asset_meter_date_setting_id}:${row.billing_month}`, row.meter_date ?? '']));
-    if (contractBillingResult.error) throw new Error(`テナントごとの請求有無を読み込めませんでした: ${contractBillingResult.error.message}`);
     for (const result of [contractTermResult, billingTermResult, contractUnitResult, billingUnitResult]) if (result.error) throw new Error(`契約ごとの請求書表示設定を読み込めませんでした: ${result.error.message}`);
     const contractTerms = new Map<string, { show_unit_price_on_invoice: boolean; show_usage_on_invoice: boolean }>();
     for (const unit of contractUnitResult.data ?? []) {
@@ -930,13 +926,6 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     }
     const subItems = new Map((subItemResult.data ?? []).map((row) => [row.asset_meter_sub_item_id, row]));
     const surcharges = new Map((surchargeResult.data ?? []).map((row) => [row.asset_meter_surcharge_id, row]));
-    const currentBillable = new Map<string, boolean>();
-    const categoryBillable = new Map<string, Record<CategoryId, boolean>>();
-    for (const contract of contractBillingResult.data ?? []) {
-      categoryBillable.set(contract.meter_reading_contract_id, { electric: contract.electric_billable, water: contract.water_billable, gas: contract.gas_billable });
-      for (const item of contract.items ?? []) currentBillable.set(`${contract.meter_reading_contract_id}:${item.asset_meter_sub_item_id}`, item.is_billable);
-      for (const [id, billable] of Object.entries(contract.surcharge_billable ?? {})) currentBillable.set(`${contract.meter_reading_contract_id}:${id}`, billable !== false);
-    }
     const sourceOrder = new Map<string, number>();
     for (const category of categoryIds) {
       for (const row of (subItemResult.data ?? [])
@@ -950,10 +939,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     }
     const tenantOrder = new Map<string, number>();
     for (const row of confirmed) if (!tenantOrder.has(row.tenantId)) tenantOrder.set(row.tenantId, tenantOrder.size);
-    const orderedConfirmed = confirmed.filter((row) => !row.meterReadingContractId || (
-      categoryBillable.get(row.meterReadingContractId)?.[row.category] !== false
-      && currentBillable.get(`${row.meterReadingContractId}:${row.sourceId}`) !== false
-    )).sort((left, right) =>
+    const orderedConfirmed = confirmed.sort((left, right) =>
       (tenantOrder.get(left.tenantId) ?? 9999) - (tenantOrder.get(right.tenantId) ?? 9999)
       || left.rowNo - right.rowNo
       || (sourceOrder.get(left.sourceId) ?? 9999) - (sourceOrder.get(right.sourceId) ?? 9999)

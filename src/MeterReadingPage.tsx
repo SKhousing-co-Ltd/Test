@@ -915,7 +915,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                 <th className="meter-col-name" rowSpan={2}>テナント</th>
                 {visibleCategories.map((item) => {
                   const billableItems = tenantBillableSubItemsFor(item);
-                  return <th key={item.id} colSpan={1 + billableItems.length + (item.id === 'electric' ? billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).length : 0)} className={`meter-contract-group ${categoryClass(item.id)}`}>{item.name}</th>;
+                  return <th key={item.id} colSpan={billableItems.length + (item.id === 'electric' ? billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).length : 0)} className={`meter-contract-group ${categoryClass(item.id)}`}>{item.name}</th>;
                 })}
                 <th rowSpan={2}>備考</th>
                 <th rowSpan={2}>データ分割設定</th>
@@ -925,7 +925,6 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                 {tenants.some((item) => item.invoiceSplitByUnit) && <th rowSpan={2}>請求書</th>}
               </tr>
               <tr>{visibleCategories.flatMap((item) => [
-                <th key={`${item.id}-billable`} className={`meter-contract-group ${categoryClass(item.id)}`}>請求</th>,
 ...(() => {
                   const billableItems = tenantBillableSubItemsFor(item);
                   return [...billableItems.map((value) => <th key={`${value.id}-b`} className={categoryClass(item.id)}>{value.name}</th>), ...billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).map((surcharge) => <th key={`${surcharge.id}-b`} className={categoryClass(item.id)}>{surcharge.name}</th>)];
@@ -936,15 +935,11 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
               <td className="meter-col-name">{index === 0 ? <strong>{tenant.name}</strong> : <span className="meter-contract-continued">{tenant.name}</span>}</td>
               {visibleCategories.flatMap((item) => {
                 const billableItems = tenantBillableSubItemsFor(item);
-                const enabled = row.categoryBillable[item.id] !== false;
                 return [
-                  <td key={`${item.id}-billable`} className={`meter-contract-group ${categoryClass(item.id)}`}>
-                    <input type="checkbox" checked={enabled} onChange={(event) => updateRow(tenant.id, index, { categoryBillable: { ...row.categoryBillable, [item.id]: event.target.checked } })} />
-                  </td>,
                   ...billableItems.map((value) =>
-                    <td key={`${value.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[value.id] ?? false} disabled={!enabled} aria-label={`${value.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [value.id]: event.target.checked } })} /></td>),
+                    <td key={`${value.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[value.id] ?? false} aria-label={`${value.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [value.id]: event.target.checked } })} /></td>),
                   ...billableSurcharges.filter((surcharge) => surcharge.categoryId === item.id).map((surcharge) =>
-                    <td key={`${surcharge.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[surcharge.id] !== false} disabled={!enabled} aria-label={`${surcharge.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [surcharge.id]: event.target.checked } })} /></td>),
+                    <td key={`${surcharge.id}-b`} className={categoryClass(item.id)}><input type="checkbox" checked={row.billable[surcharge.id] !== false} aria-label={`${surcharge.name}を請求する`} onChange={(event) => updateRow(tenant.id, index, { billable: { ...row.billable, [surcharge.id]: event.target.checked } })} /></td>),
                 ];
               })}
               <td><input className="meter-note-input" value={row.note} placeholder="—" onChange={(event) => updateRow(tenant.id, index, { note: event.target.value })} /></td>

@@ -185,6 +185,14 @@ const electricMeters: MeterShare[] = [
   { id: 'E2', subItemId: 'light', code: 'E-2', label: '3F', tenantId: 'T2', rowIndex: 0, usage: 400 },
 ];
 
+test('旧分類請求フラグがオフでも、項目の確定対象を請求明細へ渡す', () => {
+  const tenant = { ...electricTenants[0], rows: [{ ...electricRow('C1', 10000), categoryBillable: { electric: false, water: true, gas: true } }] };
+  const { results, building } = calculateAll([tenant], electricBuilding(null, 0), [electricMeters[0]]);
+  const lines = meterInvoiceLines(results, building);
+  assert.equal(lines.find((line) => line.sourceId === 'light')?.amount, 18000);
+  assert.equal(lines.find((line) => line.sourceId === 'basic')?.amount, 10000);
+});
+
 test('同じ小分類でもメーターごとにタグの請求明細を採用し、請求先ごとに金額を丸める', () => {
   const building = electricBuilding(null, 0);
   building.subItems[1] = { ...building.subItems[1], usageRoundingDigits: 0 };
