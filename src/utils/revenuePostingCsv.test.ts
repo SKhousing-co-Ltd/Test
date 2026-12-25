@@ -66,14 +66,25 @@ test('年払いの税抜・消費税・税込端数は初月で調整し、後�
   assert.equal(entries[2].cells[9], '9166'); assert.equal(entries[2].immediate, false); assert.equal(entries[12].cells[0], '2027/11/01');
   assert.equal(entries.slice(1).reduce((sum, row) => sum + Number(row.cells[9]), 0), 110001);
 });
-test('当月開始の年払いは請求月に前受金と1か月分の売上を計上する', () => {
+test('当月開始の年払いは請求月以前を計上せず翌月以降だけ前受金にする', () => {
   const input = source(1200036, '2026-11-01', '2027-10-31');
   input.rows[0].annualBilling = { role: 'current_month', monthlyNetAmount: 100003, accountingNetAmount: 1200036 };
   const entries = buildRevenueEntries(input, accounts);
-  assert.equal(entries.length, 13);
-  assert.deepEqual(simplified(entries).slice(0, 2).map((row) => [row.debit, row.credit, row.amount, row.immediate]), [['1530', '3160', 1320039, true], ['3160', '4100', 110006, true]]);
-  assert.equal(entries[2].cells[9], '110003');
-  assert.equal(entries[12].cells[0], '2027/10/01');
+  assert.equal(entries.length, 12);
+  assert.deepEqual(simplified(entries).slice(0, 2).map((row) => [row.debit, row.credit, row.amount, row.immediate]), [['1530', '3160', 1210033, true], ['3160', '4100', 110003, false]]);
+  assert.equal(entries[11].cells[0], '2027/10/01');
+});
+test('年払いの過去分は計上せず請求月より後の分だけ振り替える', () => {
+  const input = source(1200036, '2026-07-01', '2027-06-30');
+  input.rows[0].annualBilling = { role: 'current_month', monthlyNetAmount: 100003, accountingNetAmount: 1200036 };
+  const entries = buildRevenueEntries(input, accounts);
+  assert.equal(entries.length, 8);
+  assert.equal(entries[0].cells[9], '770021');
+  assert.equal(entries[1].cells[0], '2026/12/01');
+  assert.equal(entries[7].cells[0], '2027/06/01');
+  const past = source(1200036, '2025-01-01', '2025-12-31');
+  past.rows[0].annualBilling = input.rows[0].annualBilling;
+  assert.deepEqual(buildRevenueEntries(past, accounts), []);
 });
 test('年払いの請求書に含まれる光熱費は12か月に配分しない', () => {
   const input = source(1200000, '2026-12-01', '2027-11-30');

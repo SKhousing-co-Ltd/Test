@@ -105,14 +105,14 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
     const span = (Number(range.end.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + Number(range.end.slice(5, 7)) - Number(start.slice(5, 7)) + 1;
     const note = postingNote(source.propertyName, invoice.values[2] || row.tenantName);
     if (row.depositId) { entries.push(journal(issueDate, '1530', '', credit, creditSub, gross, code, source.propertyCode, note, true)); return; }
-    if (span < 1 || (span > 1 && (span !== 12 || start < billMonth))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
+    if (span < 1 || (span > 1 && (span !== 12 || start < billMonth && !row.annualBilling))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
     if (span === 12) {
-      entries.push(journal(issueDate, '1530', '', '3160', '', gross, code, source.propertyCode, note, true));
       const baseNet = Math.floor(net / 12); const baseTax = Math.floor(taxes[index] / 12);
-      for (let offset = 0; offset < 12; offset += 1) {
-        const amount = offset === 0 ? gross - (baseNet + baseTax) * 11 : baseNet + baseTax;
-        entries.push(journal(start === billMonth && offset === 0 ? issueDate : nextMonth(start, offset), '3160', '', credit, creditSub, amount, code, source.propertyCode, note, start === billMonth && offset === 0));
-      }
+      const future = Array.from({ length: 12 }, (_, offset) => ({ postingMonth: nextMonth(start, offset), amount: offset === 0 ? gross - (baseNet + baseTax) * 11 : baseNet + baseTax }))
+        .filter((part) => part.postingMonth > billMonth);
+      const futureTotal = future.reduce((sum, part) => sum + part.amount, 0);
+      if (futureTotal) entries.push(journal(issueDate, '1530', '', '3160', '', futureTotal, code, source.propertyCode, note, true));
+      for (const part of future) entries.push(journal(part.postingMonth, '3160', '', credit, creditSub, part.amount, code, source.propertyCode, note, false));
     } else if (start > billMonth) {
       entries.push(journal(issueDate, '1530', '', '3160', '', gross, code, source.propertyCode, note, true));
       entries.push(journal(start, '3160', '', credit, creditSub, gross, code, source.propertyCode, note, true));

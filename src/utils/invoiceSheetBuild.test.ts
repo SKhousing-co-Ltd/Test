@@ -383,12 +383,23 @@ test('年払いの11カ月分は税抜・消費税・税込のすべてを11で�
   assert.equal(split.currentMonth.total + split.prepaid.total, 1200013 + Math.floor(1200013 * 0.1));
 });
 
-test('当月開始の年払いは請求月から計上し、税額端数は最初の月に寄せる', async () => {
+test('当月開始の年払いは請求月に計上せず翌月から表示する', async () => {
   const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: 0 })] };
   const billed = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100003)]), 'p', '物件', 2026, 10)).sheet;
-  assert.deepEqual(annualRecognitionRows(billed.rows, '2026-10-01').map((row) => [row.subtotal, row.tax]), [[100003, 10003]]);
+  assert.deepEqual(annualRecognitionRows(billed.rows, '2026-10-01'), []);
   const next = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100003)]), 'p', '物件', 2026, 11)).sheet;
   assert.deepEqual(annualRecognitionRows(next.rows, '2026-11-01').map((row) => [row.subtotal, row.tax]), [[100003, 10000]]);
+});
+
+test('年払い請求は前年の12か月も翌年の12か月も選べる', async () => {
+  const previous = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: -21 })] };
+  const past = (await buildInvoiceSheet(fakeClient(previous, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 10)).sheet;
+  assert.equal(past.rows[0].values[10], '2025/1/1～2025/12/31分');
+  assert.equal(past.rows[0].values[15], '1,200,000');
+  assert.deepEqual(annualRecognitionRows(past.rows, '2026-10-01'), []);
+  const next = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: 3 })] };
+  const future = (await buildInvoiceSheet(fakeClient(next, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 10)).sheet;
+  assert.equal(future.rows[0].values[10], '2027/1/1～2027/12/31分');
 });
 
 test('翌々月～1年分・前月分・翌月の入金期日', async () => {

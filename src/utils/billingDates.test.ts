@@ -1,7 +1,17 @@
 // 請求期間の表示形式（YYYY/M/D）を確かめます。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizePeriodDate, periodRange, periodText } from './billingDates.ts';
+import { annualPeriodLabel, annualStartOffsets, normalizePeriodDate, periodRange, periodText } from './billingDates.ts';
+
+test('年払いの開始月は前年1月から翌年1月まで選び、終了月を12か月目にする', () => {
+  const offsets = annualStartOffsets(10);
+  assert.equal(offsets.length, 25);
+  assert.equal(offsets[0], -21);
+  assert.equal(offsets[24], 3);
+  assert.equal(annualPeriodLabel(10, -21), '前年1月～前年12月');
+  assert.equal(annualPeriodLabel(10, -9), '当年1月～当年12月');
+  assert.equal(annualPeriodLabel(10, 3), '翌年1月～翌年12月');
+});
 
 const monthly = { start_month_offset: 0, start_day_type: 'first', end_month_offset: 0, end_day_type: 'last' };
 

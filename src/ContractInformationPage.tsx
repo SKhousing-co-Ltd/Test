@@ -3,7 +3,7 @@ import { Field, contractPeriod, date, leaseTermLabel, money, statusLabels, type 
 import { supabase } from './lib/supabase';
 import { Dialog } from './components/Dialog';
 import './ContractInformationPage.css';
-import { type BillingTerms } from './utils/billingDates';
+import { annualPeriodLabel, annualStartOffsets, type BillingTerms } from './utils/billingDates';
 
 import { ContractUtilityPricesSection } from './ContractUtilityPricesSection';
 import { ContractBillingUnitsSection } from './ContractBillingUnitsSection';
@@ -252,7 +252,7 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
     const leaseContractId = detail?.contract.lease_contract_id;
     if (!supabase || !canEditBillingTerms || !billingTerms || !leaseContractId) return;
     const next = { ...billingTerms, ...patch };
-    // 年払いに切り替えたときは、請求月（既定は今月）と翌月～1年分を初期値にします。
+    // 年払いに切り替えたときは、請求月（既定は今月）と翌月開始の12か月分を初期値にします。
     if (next.is_annual_billing) {
       next.annual_billing_month = next.annual_billing_month ?? new Date().getMonth() + 1;
       next.annual_start_offset = next.annual_start_offset ?? 1;
@@ -425,7 +425,8 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
                     </select>
                   </label>
                   <select aria-label="年払いの請求期間" value={terms.annual_start_offset ?? 1} disabled={disabled} onChange={(event) => void updateBillingTerms({ annual_start_offset: Number(event.target.value) })}>
-                    <option value={1}>翌月～1年分</option><option value={2}>翌々月～1年分</option>
+                    {annualStartOffsets(terms.annual_billing_month ?? new Date().getMonth() + 1).map((offset) => <option key={offset} value={offset}>{annualPeriodLabel(terms.annual_billing_month ?? new Date().getMonth() + 1, offset)}</option>)}
+                    {!annualStartOffsets(terms.annual_billing_month ?? new Date().getMonth() + 1).includes(terms.annual_start_offset ?? 1) && <option value={terms.annual_start_offset ?? 1}>{annualPeriodLabel(terms.annual_billing_month ?? new Date().getMonth() + 1, terms.annual_start_offset ?? 1)}（既存設定）</option>}
                   </select>
                 </>}
               </div>

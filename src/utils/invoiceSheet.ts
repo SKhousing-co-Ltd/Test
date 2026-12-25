@@ -847,6 +847,7 @@ export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string):
   for (const row of rows) if (row.annualBilling && row.annualBilling.role !== 'prepaid') annualByInvoice.set(row.invoiceKey, [...(annualByInvoice.get(row.invoiceKey) ?? []), row]);
   const [year, month] = billingMonth.slice(0, 7).split('-').map(Number);
   return [...annualByInvoice].flatMap(([invoiceKey, lines]) => {
+    if (lines.some((line) => line.annualBilling?.role !== 'recognition')) return [];
     const start = lines.map((line) => (line.annualBilling?.periodStart ?? line.values[20])?.match(/^(\d{4})[/-](\d{1,2})[/-]\d{1,2}/) ?? line.values[10]?.match(/^(\d{4})\/(\d{1,2})\/\d{1,2}～/)).find(Boolean);
     if (!start) return [];
     const index = (year - Number(start[1])) * 12 + month - Number(start[2]);

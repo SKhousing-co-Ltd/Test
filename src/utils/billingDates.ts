@@ -79,7 +79,7 @@ export const isNonBusinessDay = (date: Date) => date.getDay() === 0 || date.getD
 
 // ---- 契約（請求コード）ごとの請求条件 ----
 // 入金期日：当月/翌月・1日〜末日（0=末日）・土日祝は前日/翌日。
-// 請求期間：前月分/当月分/翌月分。年払いは請求月にだけ、翌月または翌々月から1年分を載せます。
+// 請求期間：前月分/当月分/翌月分。年払いは請求月を基準とする開始月から12か月分です。
 export type BillingTerms = {
   due_month_offset: number; due_day_of_month: number; due_holiday_adjustment: 'previous' | 'next';
   period_month_offset: number; is_annual_billing: boolean; annual_billing_month: number | null; annual_start_offset: number | null;
@@ -109,7 +109,20 @@ export function termsPeriod(month: number, terms: Pick<BillingTerms, 'period_mon
 }
 
 const periodMonthNames: Record<string, string> = { '-1': '前月分', '0': '当月分', '1': '翌月分' };
+export function annualPeriodLabel(billingMonth: number, startOffset: number): string {
+  const absolute = billingMonth - 1 + startOffset;
+  const year = Math.floor(absolute / 12);
+  const startMonth = ((absolute % 12) + 12) % 12 + 1;
+  const startYear = year === -1 ? '前年' : year === 0 ? '当年' : year === 1 ? '翌年' : `${year > 0 ? '+' : ''}${year}年`;
+  const endYearOffset = Math.floor((absolute + 11) / 12);
+  const endYear = endYearOffset === -1 ? '前年' : endYearOffset === 0 ? '当年' : endYearOffset === 1 ? '翌年' : `${endYearOffset > 0 ? '+' : ''}${endYearOffset}年`;
+  const endMonth = ((absolute + 11) % 12 + 12) % 12 + 1;
+  return `${startYear}${startMonth}月～${endYear}${endMonth}月`;
+}
+export function annualStartOffsets(billingMonth: number): number[] {
+  return Array.from({ length: 25 }, (_, index) => index - 11 - billingMonth);
+}
 export const termsDueLabel = (terms: Pick<BillingTerms, 'due_month_offset' | 'due_day_of_month' | 'due_holiday_adjustment'>) => `${terms.due_month_offset ? '翌月' : '当月'}${terms.due_day_of_month === 0 ? '末日' : `${terms.due_day_of_month}日`}（土日祝は${terms.due_holiday_adjustment === 'previous' ? '前日' : '翌日'}）`;
 export const termsPeriodLabel = (terms: Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'>) => terms.is_annual_billing
-  ? `年払い（${terms.annual_billing_month ?? '?'}月請求・${(terms.annual_start_offset ?? 1) === 2 ? '翌々月' : '翌月'}～1年分）`
+  ? `年払い（${terms.annual_billing_month ?? '?'}月請求・${annualPeriodLabel(terms.annual_billing_month ?? 1, terms.annual_start_offset ?? 1)}）`
   : periodMonthNames[String(terms.period_month_offset)] ?? '翌月分';
