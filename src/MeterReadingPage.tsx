@@ -13,6 +13,7 @@ import {
   type AllocatedSegment, type AssetMeter, type MeterBreak, type Occupancy, type UnitOption,
 } from './utils/meterAllocation';
 import { periodRange } from './utils/billingDates';
+import { splitAssignmentProblems } from './utils/meterSplitValidation';
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
 import './MeterReadingPage.css';
@@ -93,6 +94,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
   const [meters, setMetersState] = useState<AssetMeter[]>([]);
   // 物件の区画と、日ごとの入居状況です（読み込み時に決まり、画面では編集しません）。
   const [units, setUnits] = useState<UnitOption[]>([]);
+  const [splitUnits, setSplitUnits] = useState<UnitOption[]>([]);
   const [billingUnits, setBillingUnits] = useState<NonNullable<MeterReadingSnapshot['billingUnits']>>([]);
   const [occupancy, setOccupancy] = useState<Occupancy>(new Map());
   // 読み込んだ時点の内容です。保存時に「消えた行」を見つけるために使います。
@@ -137,6 +139,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
         setTenantsState(snapshot.tenants);
         setMetersState(snapshot.meters);
         setUnits(snapshot.units);
+        setSplitUnits(snapshot.splitUnits ?? snapshot.units);
         setBillingUnits(snapshot.billingUnits ?? []);
         setOccupancy(snapshot.occupancy);
         setMeterDateState(snapshot.meterDate);
@@ -193,6 +196,13 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
 
   const save = async () => {
     if (!supabase || !propertyId || !baseline) return;
+    for (const tenant of tenants) {
+      const problems = splitAssignmentProblems(tenant, tenantBillingUnitOptions(tenant.id));
+      if (problems.length) {
+        setNotice(`${tenant.name}の分割行の区画を確認してください：${problems.join('、')}`);
+        return;
+      }
+    }
     setSaving(true);
     try {
       const snapshot: MeterReadingSnapshot = {
@@ -262,7 +272,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
     const index = share.id.includes('#') ? Number(share.id.split('#')[1]) : 0;
     return { meter: allocation.meter, segment: allocation.segments[index], index };
   };
-  const unitById = new Map(units.map((row) => [row.id, row]));
+  const unitById = new Map([...units, ...splitUnits].map((row) => [row.id, row]));
   const blockingProblems = calculated.allocations.filter((row) => row.problems.length);
   // 確定額は契約行を参照するため、まだ保存していない契約行（初めて出てきたテナントなど）があるうちは確定できません。
   const persisted = new Set(baseline?.persistedContractIds ?? []);
@@ -411,7 +421,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
   const tenantUnits = (tenantId: string) => {
     const found = new Set<string>();
     for (const day of occupancy.values()) for (const [unitId, occupant] of day) if (occupant.tenantId === tenantId) found.add(unitId);
-    return units.filter((row) => found.has(row.id));
+    return splitUnits.filter((row) => found.has(row.id));
   };
   const tenantBillingUnitOptions = (tenantId: string) => {
     const groups = billingUnits.filter((row) => row.tenantId === tenantId);
@@ -953,7 +963,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
             </tr>))}</tbody>
           </table>
         </div>
-        <p className="meter-hint">請求書は、請求設定の請求書分割設定で区画ごとに分けているテナントだけ選べます。分割したテナントは、各行で計算する区画を選びます（どの行にも選んでいない区画のメーターは1行目で計算します）。毎月定額の金額はKANAMETERで区画ごとに編集します。</p>
+        <p className="meter-hint">請求書は、請求設定の請求書分割設定で区画ごとに分けているテナントだけ選べます。分割したテナントは、看板を含むすべての区画をいずれか1行に割り当ててください。未選択の区画があると保存できません。毎月定額の金額はKANAMETERで区画ごとに編集します。</p>
       </section>
     </div>}
     </fieldset>

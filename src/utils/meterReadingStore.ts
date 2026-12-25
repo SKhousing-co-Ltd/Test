@@ -25,6 +25,7 @@ export type MeterReadingSnapshot = {
   status: 'draft' | 'confirmed';
   // 物件の区画と、前月1日から翌月末日までの日ごとの入居状況です。
   units: UnitOption[];
+  splitUnits?: UnitOption[];
   billingUnits?: Array<{ id: string; name: string; tenantId: string; memberUnitIds: string[] }>;
   occupancy: Occupancy;
   // 前月の当月指針（メーターごと）です。前月指針を手入力から自動に戻すときに使います。
@@ -384,6 +385,8 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
   }
   const units: UnitOption[] = ((unitResult.data ?? []) as UnitRow[]).filter((row) => !meterUnitExcluded.has(row.unit_type))
     .map((row) => ({ id: row.unit_id, code: row.unit_code, name: row.unit_name ?? '', floor: row.floor_label ?? '', type: row.unit_type }));
+  const splitUnits: UnitOption[] = ((unitResult.data ?? []) as UnitRow[]).filter((row) => !meterUnitExcluded.has(row.unit_type) || row.unit_type === 'signage')
+    .map((row) => ({ id: row.unit_id, code: row.unit_code, name: row.unit_name ?? '', floor: row.floor_label ?? '', type: row.unit_type }));
   const billingUnits = ((billingUnitResult.data ?? []) as unknown as Array<{ lease_contract_billing_unit_id: string; billing_unit_name: string; contract: { tenant_id: string } | Array<{ tenant_id: string }>; members: Array<{ contractUnit: { unit_id: string } | Array<{ unit_id: string }> }> }>).map((row) => ({
     id: row.lease_contract_billing_unit_id,
     name: row.billing_unit_name,
@@ -411,7 +414,7 @@ export async function loadMeterReading(client: SupabaseClient, assetId: string, 
     building: { categories, subItems, surcharges, taxRate, categoryBillingActive: categoryBillingActive((priceSettingResult.data ?? []) as PriceSettingRow[], billingMonth.slice(0, 7)), periodPatterns: Object.fromEntries(patternRows.map(({ billing_period_pattern_id: id, ...pattern }) => [id, pattern])), ...contractUtilityTerms((lineItemResult.data ?? []) as LineItemPriceRow[], (contractPriceResult.data ?? []) as unknown as ContractUnitPriceRow[], billingMonth.slice(0, 7), (priceSettingResult.data ?? []) as PriceSettingRow[]) },
     tenants, meters, meterDate, previousMeterDate,
     status: currentMonth?.status ?? 'draft',
-    units, billingUnits, occupancy,
+    units, splitUnits, billingUnits, occupancy,
     previousMonthReadings: Object.fromEntries(previousReadingByMeter),
     savedContracts, invoiceSplitTenantIds: [...splitTenants], persistedContractIds: contractIds,
     persistedSubItemIds: subItemRows.map((row) => row.asset_meter_sub_item_id),
