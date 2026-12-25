@@ -66,6 +66,28 @@ test('年払いの税抜・消費税・税込端数は初月で調整し、後�
   assert.equal(entries[2].cells[9], '9166'); assert.equal(entries[2].immediate, false); assert.equal(entries[12].cells[0], '2027/11/01');
   assert.equal(entries.slice(1).reduce((sum, row) => sum + Number(row.cells[9]), 0), 110001);
 });
+test('当月開始の年払いは請求月に前受金と1か月分の売上を計上する', () => {
+  const input = source(1200036, '2026-11-01', '2027-10-31');
+  input.rows[0].annualBilling = { role: 'current_month', monthlyNetAmount: 100003, accountingNetAmount: 1200036 };
+  const entries = buildRevenueEntries(input, accounts);
+  assert.equal(entries.length, 13);
+  assert.deepEqual(simplified(entries).slice(0, 2).map((row) => [row.debit, row.credit, row.amount, row.immediate]), [['1530', '3160', 1320039, true], ['3160', '4100', 110006, true]]);
+  assert.equal(entries[2].cells[9], '110003');
+  assert.equal(entries[12].cells[0], '2027/10/01');
+});
+test('年払いの請求書に含まれる光熱費は12か月に配分しない', () => {
+  const input = source(1200000, '2026-12-01', '2027-11-30');
+  input.rows[0].annualBilling = { role: 'current_month', monthlyNetAmount: 100000, accountingNetAmount: 1200000 };
+  input.contractPeriod = { period_month_offset: 1, is_annual_billing: true, annual_billing_month: 11, annual_start_offset: 1 };
+  const values = emptyValues(); values[11] = '水道代'; values[15] = '2000'; values[18] = '課税';
+  input.rows.push({ id: 'water', invoiceKey: 'invoice-1', values, chargeType: '水道代', tenantId: 'tenant-1', tenantName: 'テストテナント', floor: '1F' });
+  input.sheet.periodPatternByRow.water = 'water-period';
+  input.sheet.periodRangeByPattern['water-period'] = { start: '2026-11-01', end: '2026-11-30' };
+  const entries = buildRevenueEntries(input, [...accounts, { charge_type_name: '水道代', is_fixed_charge: false, revenue_account_code: '4200', revenue_subaccount_code: '' }]);
+  assert.equal(entries.length, 14);
+  assert.equal(entries.filter((entry) => entry.cells[12] === '4200').length, 1);
+  assert.equal(entries.find((entry) => entry.cells[12] === '4200')?.cells[9], '2200');
+});
 test('敷金は管理表の貸方科目を使い前受金・賃貸売上にしない', () => {
   const input = source(75000, '2026-11-01', '2026-11-30', false);
   input.rows[0].depositId = 'deposit-1'; input.rows[0].postingAccountCode = '3600'; input.rows[0].postingSubaccountCode = '';

@@ -21,6 +21,8 @@
 .billing-statement-page tbody td { height: 42px; box-sizing: border-box; }
 .billing-statement-page tbody td.statement-code-cell, .billing-statement-page tbody td.statement-floor-cell { text-align: center; }
 .billing-statement-page td.statement-tenant-cell { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.billing-statement-annual-section { margin-top: 24px; }
+.billing-statement-annual-section h4 { margin: 0 0 10px; color: #344e6d; font-size: 14px; }
 .billing-statement-page thead th { position: sticky; top: 0; z-index: 1; overflow: visible; color: #6d7f95; background: #f8fafc; font-size: 10px; text-align: center; }
 .billing-statement-page thead th.numeric, .billing-statement-page thead th.statement-payment-date { text-align: center; }
 .billing-statement-page thead th:not(:last-child)::after { content: ''; position: absolute; top: 20%; right: 0; height: 60%; border-right: 1px solid #cbd8e5; pointer-events: none; }

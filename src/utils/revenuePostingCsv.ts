@@ -76,7 +76,7 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
   const issueDate = source.issuedOn.slice(0, 7) < billMonth.slice(0, 7) ? billMonth : source.issuedOn;
   const accountMap = new Map(accounts.map((account) => [account.charge_type_name, account]));
   const contractPeriod = source.contractPeriod ? termsPeriod(Number(billMonth.slice(5, 7)), source.contractPeriod) : null;
-  if (contractPeriod && !contractPeriod.billed && calculated.some((row) => !row.depositId && !row.postingAccountCode)) throw new Error('契約の年払い請求月と請求書の月が一致しません。');
+  if (contractPeriod && !contractPeriod.billed && calculated.some((row) => row.annualBilling && parseAmount(row.values[15]) !== 0)) throw new Error('契約の年払い請求月と請求書の月が一致しません。');
   const taxes = calculated.map((row) => {
     const net = parseAmount(row.values[15]);
     if (net === null || !Number.isInteger(net) || net < 0) throw new Error('明細金額を確認してください。');
@@ -84,9 +84,10 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
   });
   const invoiceTax = parseAmount(invoice.values[6]);
   if (invoiceTax === null) throw new Error('請求書の消費税額を確認してください。');
-  const taxableIndex = calculated.findIndex((row) => row.values[18] === '課税');
+  const taxableIndex = calculated.findIndex((row) => row.values[18] === '課税' && !row.annualBilling);
+  const fallbackTaxableIndex = calculated.findIndex((row) => row.values[18] === '課税');
   const difference = invoiceTax - taxes.reduce((sum, value) => sum + value, 0);
-  if (taxableIndex >= 0) taxes[taxableIndex] += difference;
+  if (taxableIndex >= 0 || fallbackTaxableIndex >= 0) taxes[taxableIndex >= 0 ? taxableIndex : fallbackTaxableIndex] += difference;
   else if (difference !== 0) throw new Error('消費税額と明細の税区分が一致しません。');
   const entries: JournalEntry[] = [];
   calculated.forEach((row, index) => {
@@ -97,20 +98,20 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
     const credit = row.postingAccountCode || (row.depositId ? '3600' : account?.revenue_account_code);
     const creditSub = row.postingSubaccountCode ?? (row.depositId ? '' : account?.revenue_subaccount_code ?? '');
     if (!credit) throw new Error(`${row.values[11] || row.chargeType}の計上科目が未設定です。`);
-    const range = contractPeriod && !row.depositId && !row.postingAccountCode
+    const range = contractPeriod && (!source.contractPeriod?.is_annual_billing || row.annualBilling) && !row.depositId && !row.postingAccountCode
       ? { start: nextMonth(billMonth, contractPeriod.startOffset), end: lastDay(nextMonth(billMonth, contractPeriod.endOffset)) }
       : periodOf(row, source.sheet, billMonth);
     const start = month(range.start);
     const span = (Number(range.end.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + Number(range.end.slice(5, 7)) - Number(start.slice(5, 7)) + 1;
     const note = postingNote(source.propertyName, invoice.values[2] || row.tenantName);
     if (row.depositId) { entries.push(journal(issueDate, '1530', '', credit, creditSub, gross, code, source.propertyCode, note, true)); return; }
-    if (span < 1 || (span > 1 && (span !== 12 || start <= billMonth))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
-    if (span === 12 && start > billMonth) {
+    if (span < 1 || (span > 1 && (span !== 12 || start < billMonth))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
+    if (span === 12) {
       entries.push(journal(issueDate, '1530', '', '3160', '', gross, code, source.propertyCode, note, true));
       const baseNet = Math.floor(net / 12); const baseTax = Math.floor(taxes[index] / 12);
       for (let offset = 0; offset < 12; offset += 1) {
         const amount = offset === 0 ? gross - (baseNet + baseTax) * 11 : baseNet + baseTax;
-        entries.push(journal(nextMonth(start, offset), '3160', '', credit, creditSub, amount, code, source.propertyCode, note, false));
+        entries.push(journal(start === billMonth && offset === 0 ? issueDate : nextMonth(start, offset), '3160', '', credit, creditSub, amount, code, source.propertyCode, note, start === billMonth && offset === 0));
       }
     } else if (start > billMonth) {
       entries.push(journal(issueDate, '1530', '', '3160', '', gross, code, source.propertyCode, note, true));

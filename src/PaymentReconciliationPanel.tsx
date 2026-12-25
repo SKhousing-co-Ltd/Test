@@ -16,7 +16,6 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
   const month = `${year}-${String(period.month).padStart(2, '0')}-01`;
   const [payments, setPayments] = useState<StoredPayment[]>([]);
   const [previousInvoices, setPreviousInvoices] = useState<PaymentObligation[]>([]);
-  const [annualPriorByTenantCode, setAnnualPriorByTenantCode] = useState<Record<string, string>>({});
   const [previousGuarantees, setPreviousGuarantees] = useState<Array<{ feeId: string; invoiceKey: string; code: string }>>([]);
   const [currentSpotGuarantees, setCurrentSpotGuarantees] = useState<Array<{ feeId: string; invoiceKey: string; code: string }>>([]);
   const [approvals, setApprovals] = useState<CarryApproval[]>([]);
@@ -79,14 +78,6 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
       .flatMap((record) => (record.sheet.spotInvoices ?? []).filter((spot) => spot.state === 'issued' && spot.postingMonth === month)
         .flatMap((spot) => spot.rows.filter((row) => row.guaranteeFeeId).map((row) => ({ feeId: row.guaranteeFeeId!, invoiceKey: spot.id, code: spot.rows[0]?.values[1] ?? '' })))));
     const issuedCrossContracts = new Set<string>();
-    const annualPrior: Record<string, string> = {};
-    for (const record of crossSheets.filter((item) => item.asset_id === propertyId && item.billing_month < month).sort((left, right) => left.billing_month.localeCompare(right.billing_month))) {
-      const codes = new Map(record.sheet.rows.filter((row) => row.values[1]).map((row) => [row.invoiceKey, row.values[1]]));
-      for (const row of record.sheet.rows) if (row.annualBilling?.role === 'current_month' && record.sheet.invoiceStatuses?.[row.invoiceKey]?.state === 'issued') {
-        annualPrior[`${row.tenantId}:${codes.get(row.invoiceKey) ?? ''}`] = `${record.billing_month}:${row.invoiceKey}`;
-      }
-    }
-    setAnnualPriorByTenantCode(annualPrior);
     for (const record of crossSheets) for (const row of record.sheet.rows) {
       if (row.sourceAssetId && row.sourceAssetId !== record.asset_id && row.sourceContractId && (record.sheet as InvoiceSheet).invoiceStatuses?.[row.invoiceKey]?.state === 'issued') {
         issuedCrossContracts.add(`${record.billing_month}:${row.sourceAssetId}:${row.sourceContractId}`);
@@ -141,9 +132,7 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
     setImportedFile(existing.data?.file_name ?? '');
   };
   useEffect(() => { let active = true; setError(''); void load().catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : '入金データを読み込めませんでした。'); }); return () => { active = false; }; }, [propertyId, month]);
-  const obligations = useMemo(() => [...previousInvoices, ...rows.filter((row) => row.annualRole !== 'advance' || row.annualBilled)
-    .sort((left, right) => Number(left.annualRole === 'advance') - Number(right.annualRole === 'advance'))
-    .map((row) => ({ invoiceKey: row.key, tenantCode: row.code, billingMonth: month, amount: row.total }))], [previousInvoices, rows, month]);
+  const obligations = useMemo(() => [...previousInvoices, ...rows.map((row) => ({ invoiceKey: row.key, tenantCode: row.code, billingMonth: month, amount: row.total }))], [previousInvoices, rows, month]);
   const priorObligations = useMemo(() => {
     const previousMonth = new Date(Date.UTC(year, period.month - 2, 1)).toISOString().slice(0, 10);
     const known = new Set(previousInvoices.map((invoice) => invoice.tenantCode));
@@ -181,22 +170,15 @@ export function PaymentReconciliationPanel({ propertyId, period, rows, invoiceSh
     if ('error' in calculation) { onChange({}); return; }
     const balances = new Map(calculation.balances.map((balance) => [balance.invoiceKey, balance]));
     const firstKeyByCode = new Map<string, string>();
-    for (const row of rows) if (row.code && row.annualRole !== 'advance' && !firstKeyByCode.has(row.code)) firstKeyByCode.set(row.code, row.key);
+    for (const row of rows) if (row.code && !firstKeyByCode.has(row.code)) firstKeyByCode.set(row.code, row.key);
     const display: PaymentDisplay = {};
     for (const row of rows) {
-      if (row.annualRole === 'advance' && !row.annualBilled) {
-        const prior = balances.get(annualPriorByTenantCode[`${row.tenantId}:${row.code}`] ?? '');
-        const paid = prior && prior.unpaid === 0 && prior.received > 0;
-        const date = prior?.paidAt?.split('-').map(Number);
-        display[row.key] = { unpaid: paid ? 0 : row.total, received: paid ? row.total : 0, dates: paid && date ? [`${date[1]}/${date[2]}前受`] : [] };
-        continue;
-      }
-      const currentPayments = row.code && (firstKeyByCode.get(row.code) === row.key || row.annualRole === 'advance' && row.annualBilled) ? payments.filter((payment) => payment.tenantCode === row.code && payment.paymentDate.slice(0, 7) === month.slice(0, 7)) : [];
-      const received = row.annualBilled ? balances.get(row.key)?.received ?? 0 : currentPayments.reduce((sum, payment) => sum + payment.amount, 0);
+      const currentPayments = row.code && firstKeyByCode.get(row.code) === row.key ? payments.filter((payment) => payment.tenantCode === row.code && payment.paymentDate.slice(0, 7) === month.slice(0, 7)) : [];
+      const received = currentPayments.reduce((sum, payment) => sum + payment.amount, 0);
       display[row.key] = { unpaid: balances.get(row.key)?.unpaid ?? row.total, received, dates: received > 0 ? [...new Set(currentPayments.map((payment) => payment.paymentDate))] : [] };
     }
     onChange(display);
-  }, [calculation, rows, payments, month, onChange, annualPriorByTenantCode]);
+  }, [calculation, rows, payments, month, onChange]);
   const approveCarry = async (tenantCode: string) => {
     if (!supabase || busy) return;
     const amount = Number(carryDraft[tenantCode] || 0);

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { aggregateMeterLines, alignCrossBillingRows, annualStatementRows, applyCurrentBillingDisplayNames, billingFloorForTenant, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
+import { aggregateMeterLines, alignCrossBillingRows, annualRecognitionRows, applyCurrentBillingDisplayNames, billingFloorForTenant, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
 
 test('storage rent is billed as warehouse fee and a storage-only tenant has warehouse floor', async () => {
   const storage = { ...source('c1', 'A', 10000), unit_type: 'storage', monthly_common_charge_amount: 3000 };
@@ -354,8 +354,8 @@ test('年払いは請求月に12カ月分を1行、他の月に0円を1行表示
   assert.equal(octoberSheet.rows[0].values[15], '1,200,000');
   assert.equal(octoberSheet.rows[0].values[20], '2026/11/1～2027/10/31分（年払い）');
   assert.equal(octoberSheet.rows[0].values[5], '1,200,000');
-  const billedStatement = annualStatementRows(octoberSheet.rows);
-  assert.deepEqual(billedStatement.map((row) => [row.annualRole, row.subtotal, row.tax]), [['advance', 1100000, 110000], ['regular', 100000, 10000]]);
+  assert.equal(annualRecognitionRows(octoberSheet.rows, '2026-10-01').length, 0);
+  assert.equal(statementRows(octoberSheet.rows)[0].total, 1320000);
   assert.deepEqual(octoberSheet.annualBillingAllocations?.[0], {
     invoiceKey: octoberSheet.rows[0].invoiceKey,
     currentMonth: { net: 100000, tax: 10000, total: 110000 },
@@ -368,9 +368,9 @@ test('年払いは請求月に12カ月分を1行、他の月に0円を1行表示
   assert.equal(november.values[15], '0');
   assert.equal(november.values[14], '');
   assert.equal(november.values[20], '2026/11/1～2027/10/31分請求済');
-  assert.deepEqual(november.annualBilling, { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 100000 });
-  const recognitionStatement = annualStatementRows([november]);
-  assert.deepEqual(recognitionStatement.map((row) => [row.annualRole, row.subtotal, row.tax]), [['advance', 100000, 10000], ['regular', 0, 0]]);
+  assert.deepEqual(november.annualBilling, { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 100000, periodStart: '2026/11/1', periodEnd: '2027/10/31' });
+  const recognitionStatement = annualRecognitionRows([november], '2026-11-01');
+  assert.deepEqual(recognitionStatement.map((row) => [row.subtotal, row.tax]), [[100000, 10000]]);
 });
 
 test('年払いの11カ月分は税抜・消費税・税込のすべてを11で割り切れ、最初の1カ月で端数を調整する', () => {
@@ -381,6 +381,14 @@ test('年払いの11カ月分は税抜・消費税・税込のすべてを11で�
   assert.equal(split.currentMonth.net + split.prepaid.net, 1200013);
   assert.equal(split.currentMonth.tax + split.prepaid.tax, Math.floor(1200013 * 0.1));
   assert.equal(split.currentMonth.total + split.prepaid.total, 1200013 + Math.floor(1200013 * 0.1));
+});
+
+test('当月開始の年払いは請求月から計上し、税額端数は最初の月に寄せる', async () => {
+  const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: 0 })] };
+  const billed = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100003)]), 'p', '物件', 2026, 10)).sheet;
+  assert.deepEqual(annualRecognitionRows(billed.rows, '2026-10-01').map((row) => [row.subtotal, row.tax]), [[100003, 10003]]);
+  const next = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100003)]), 'p', '物件', 2026, 11)).sheet;
+  assert.deepEqual(annualRecognitionRows(next.rows, '2026-11-01').map((row) => [row.subtotal, row.tax]), [[100003, 10000]]);
 });
 
 test('翌々月～1年分・前月分・翌月の入金期日', async () => {
