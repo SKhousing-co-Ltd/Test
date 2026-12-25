@@ -172,13 +172,8 @@ const parkingTypeSortOrder: Record<string, number> = {
   "平面駐車場": 2,
   "駐輪場": 3,
 };
-const rentRollProductCategoryCodes = allProductCategories.filter(
-  (category) => category !== "bicycle_parking",
-);
-const rentRollProductCategoryLabel: Record<ProductCategory, string> = {
-  ...productCategoryLabel,
-  parking: "駐車場・駐輪場",
-};
+const rentRollProductCategoryCodes = allProductCategories;
+const rentRollProductCategoryLabel = productCategoryLabel;
 
 const statusLabel: Record<RentRollStatus, string> = {
   occupied: "入居中",
@@ -199,13 +194,16 @@ function formatJapaneseDate(value: string): string {
 function storedProductCategories(propertyId: string): ProductCategory[] {
   if (!propertyId) return rentRollProductCategoryCodes;
   try {
-    const stored = localStorage.getItem(
-      `rent-roll-product-filters:v1:${propertyId}`,
-    );
+    const currentStored = localStorage.getItem(`rent-roll-product-filters:v2:${propertyId}`);
+    const stored = currentStored ?? localStorage.getItem(`rent-roll-product-filters:v1:${propertyId}`);
     if (!stored) return rentRollProductCategoryCodes;
     const parsed = JSON.parse(stored) as unknown;
     if (!Array.isArray(parsed)) return rentRollProductCategoryCodes;
-    const selected = new Set(parsed.map((category) => category === "bicycle_parking" ? "parking" : category));
+    const selected = new Set(parsed);
+    if (!currentStored && (selected.has("parking") || selected.has("bicycle_parking"))) {
+      selected.add("parking");
+      selected.add("bicycle_parking");
+    }
     return rentRollProductCategoryCodes.filter((category) => selected.has(category));
   } catch {
     return rentRollProductCategoryCodes;
@@ -315,7 +313,7 @@ function toRentRollRow(source: RentRollSource, asOfDate: string): RentRollRow {
     unitType: source.unit_type,
     displayType: source.unit_type === "parking" ? "駐車場" : source.unit_type === "bicycle_parking" ? "駐輪場" : "貸室等",
     status,
-    productCategory: ["parking", "bicycle_parking"].includes(source.unit_type) ? "parking" : normalizeProductCategory(source.unit_type),
+    productCategory: normalizeProductCategory(source.unit_type),
     floor: source.unit_type === "parking" ? "駐車場" : source.unit_type === "bicycle_parking" ? "駐輪場" : source.floor_label ?? "",
     unitCode: source.unit_code,
     unitName: source.unit_name ?? source.unit_code,
@@ -386,7 +384,7 @@ function toSnapshotRow(
     unitType: source.unit_type ?? "office",
     displayType: source.unit_type === "parking" ? "駐車場" : source.unit_type === "bicycle_parking" ? "駐輪場" : "貸室等",
     status,
-    productCategory: ["parking", "bicycle_parking"].includes(source.unit_type ?? "") ? "parking" : normalizeProductCategory(source.unit_type ?? "office"),
+    productCategory: normalizeProductCategory(source.unit_type ?? "office"),
     floor: source.unit_type === "parking" ? "駐車場" : source.unit_type === "bicycle_parking" ? "駐輪場" : source.floor_label ?? "",
     unitCode: source.unit_code ?? "",
     unitName: source.unit_code ?? "",
@@ -745,8 +743,8 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
       const matchesType =
         unitTypeFilter === "all" ||
         (unitTypeFilter === "parking"
-          ? row.productCategory === "parking"
-          : row.productCategory !== "parking");
+          ? row.productCategory === "parking" || row.productCategory === "bicycle_parking"
+          : row.productCategory !== "parking" && row.productCategory !== "bicycle_parking");
       const matchesQuery =
         !normalizedQuery ||
         [
@@ -873,7 +871,7 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
     if (!propertyId) return;
     try {
       localStorage.setItem(
-        `rent-roll-product-filters:v1:${propertyId}`,
+        `rent-roll-product-filters:v2:${propertyId}`,
         JSON.stringify(categories),
       );
     } catch {
@@ -1036,7 +1034,7 @@ export function RentRollPage({ capabilities }: { capabilities: ContractCapabilit
           </div>
         </div>
         <div className="rent-roll-product-options">
-          {productCategories.filter(({ code }) => code !== "bicycle_parking").map(({ code }) => (
+          {productCategories.map(({ code }) => (
             <label
               key={code}
               className={
