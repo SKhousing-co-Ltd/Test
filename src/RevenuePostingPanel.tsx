@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import Encoding from 'encoding-japanese';
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
-import { annualRecognitionRows, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, saveInvoiceSheet, type InvoiceRow, type InvoiceSheet } from './utils/invoiceSheet';
+import { annualRecognitionRows, previousAnnualRecognitionRows, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, saveInvoiceSheet, type InvoiceRow, type InvoiceSheet } from './utils/invoiceSheet';
 import { buildRevenueEntries, consolidateRevenueRows, renderRevenueCsv, type JournalEntry, type PostingSource, type RevenueAccount, type RevenueStatementOrder } from './utils/revenuePostingCsv';
 import type { BillingTerms } from './utils/billingDates';
 import './RevenuePostingPanel.css';
@@ -108,6 +108,27 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
           const rows = annualLines.map((row, index) => index ? row : { ...row, values: row.values.map((value, column) => [1, 2].includes(column) ? header[column] || value : value) });
           next.push({ sourceKind: 'monthly', sourceKey: `annual-accrual:${invoiceKey}`, rows, sheet: annualSourceSheet, billingMonth, issuedOn: billingMonth, propertyCode, propertyName, contractPeriod: contractPeriodFor(rows[0].tenantId, rows), label: `${header[1] || ''} ${header[2] || rows[0].tenantName} 年払い計上分` });
         }
+        if (annualSourceSheet.rows.some((row) => row.annualBilling?.role === 'current_month' && !row.annualBilling.recognizeOnInvoice)) {
+          const previousSheet = (await loadSavedInvoiceSheet(client, propertyId, year - 1, period.month))?.sheet
+            ?? (await buildInvoiceSheet(client, propertyId, propertyName, year - 1, period.month)).sheet;
+          const previousRecognition = previousAnnualRecognitionRows(annualSourceSheet.rows, previousSheet.rows, billingMonth);
+          if (previousRecognition.length) {
+            const previousBillingMonth = `${year - 1}-${String(period.month).padStart(2, '0')}-01`;
+            const previousSources = await client.from('revenue_posting_source').select('source_key').eq('asset_id', propertyId).eq('billing_month', previousBillingMonth).eq('source_kind', 'monthly').is('released_at', null).not('confirmed_at', 'is', null);
+            if (previousSources.error) throw previousSources.error;
+            const confirmedKeys = new Set((previousSources.data ?? []).map((row) => row.source_key));
+            for (const recognition of previousRecognition) {
+              const invoiceKey = recognition.key.replace(/:recognition$/, '');
+              if (confirmedKeys.has(invoiceKey)) continue;
+              const invoiceRows = previousSheet.rows.filter((row) => row.invoiceKey === invoiceKey);
+              const annualLines = invoiceRows.filter((row) => row.annualBilling && !row.annualBilling.recognizeOnInvoice && row.annualBilling.role !== 'prepaid');
+              const header = invoiceRows[0]?.values ?? [];
+              const rows = annualLines.map((row, index) => ({ ...row, values: row.values.map((value, column) => column === 15 ? '0' : index === 0 && [1, 2].includes(column) ? header[column] || value : value), annualBilling: { ...row.annualBilling!, role: 'recognition' as const } }));
+              if (!rows.length) continue;
+              next.push({ sourceKind: 'monthly', sourceKey: `annual-prior:${invoiceKey}`, rows, sheet: previousSheet, billingMonth, issuedOn: billingMonth, propertyCode, propertyName, contractPeriod: contractPeriodFor(rows[0].tenantId, rows), label: `${header[1] || ''} ${header[2] || rows[0].tenantName} 前回年払い計上分` });
+            }
+          }
+        }
       }
       const seenSpots = new Set<string>();
       for (const record of allSheets.data ?? []) {
@@ -189,7 +210,7 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
     finally { setBusy(false); }
   };
   const monthConfirmed = confirmed.filter((row) => row.billing_month === billingMonth && !row.released_at);
-  const zeroMode = zeroConfirmed || (zeroEligible && !dueEntries.length && candidates.every((source) => !source.sourceKey.startsWith('annual-accrual:') && source.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0)));
+  const zeroMode = zeroConfirmed || (zeroEligible && !dueEntries.length && candidates.every((source) => !source.sourceKey.startsWith('annual-accrual:') && !source.sourceKey.startsWith('annual-prior:') && source.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0)));
   const toolbar = document.getElementById('revenue-posting-toolbar');
   return <>{toolbar && createPortal(<button className="revenue-posting-export-button" type="button" disabled={loading || busy || (!monthConfirmed.length && !zeroMode && !candidates.length && !dueEntries.length)} onClick={() => void (zeroMode && !monthConfirmed.length ? toggleZeroConfirmation() : monthConfirmed.length ? release() : exportCsv())}>{monthConfirmed.length || zeroConfirmed ? '確定取消' : '確定'}</button>, toolbar)}<section className="revenue-posting-panel">
     {error && <p role="alert" className="revenue-posting-error">{error}</p>}{notice && <p role="status" className="revenue-posting-notice">{notice}</p>}

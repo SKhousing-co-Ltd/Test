@@ -93,7 +93,7 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
   calculated.forEach((row, index) => {
     const net = parseAmount(row.values[15])!;
     const gross = net + taxes[index];
-    if (!gross && row.annualBilling?.role === 'recognition' && !row.annualBilling.recognizeOnInvoice && !source.contractPeriod?.recognize_on_invoice && row.annualBilling.billedMonth && billMonth < row.annualBilling.billedMonth) {
+    if (!gross && row.annualBilling?.role === 'recognition' && !row.annualBilling.recognizeOnInvoice && !source.contractPeriod?.recognize_on_invoice && row.annualBilling.billedMonth && (billMonth < row.annualBilling.billedMonth || source.sourceKey.startsWith('annual-prior:'))) {
       const periodStart = row.annualBilling.periodStart;
       const first = periodStart ? month(periodStart) : '';
       const recognitionIndex = first ? (Number(billMonth.slice(0, 4)) - Number(first.slice(0, 4))) * 12 + Number(billMonth.slice(5, 7)) - Number(first.slice(5, 7)) : -1;

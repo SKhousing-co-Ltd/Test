@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { aggregateMeterLines, alignCrossBillingRows, annualRecognitionRows, applyCurrentBillingDisplayNames, billingFloorForTenant, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
+import { aggregateMeterLines, alignCrossBillingRows, annualRecognitionRows, previousAnnualRecognitionRows, applyCurrentBillingDisplayNames, billingFloorForTenant, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
 
 test('storage rent is billed as warehouse fee and a storage-only tenant has warehouse floor', async () => {
   const storage = { ...source('c1', 'A', 10000), unit_type: 'storage', monthly_common_charge_amount: 3000 };
@@ -412,6 +412,14 @@ test('請求月一括計上の年払いは月次計上表に載せない', async
   const june = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2027, 6)).sheet.rows;
   assert.equal(june[0].annualBilling?.recognizeOnInvoice, true);
   assert.deepEqual(annualRecognitionRows(june, '2027-06-01'), []);
+});
+
+test('12月の次年度年払い請求と前年度年払いの12月計上を両立する', async () => {
+  const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 12, annual_start_offset: 1 })] };
+  const previous = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2025, 12)).sheet.rows;
+  const current = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 12)).sheet.rows;
+  assert.deepEqual(annualRecognitionRows(current, '2026-12-01'), []);
+  assert.deepEqual(previousAnnualRecognitionRows(current, previous, '2026-12-01').map((row) => [row.subtotal, row.tax, row.annualBillingLabel]), [[100000, 10000, '※2025年12月請求分']]);
 });
 
 test('翌年6月後払いの年払いは前年7月から毎月の計上表に載る', async () => {

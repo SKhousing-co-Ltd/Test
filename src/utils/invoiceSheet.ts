@@ -868,6 +868,15 @@ export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string):
   });
 }
 
+export function previousAnnualRecognitionRows(currentRows: InvoiceRow[], previousRows: InvoiceRow[], billingMonth: string): StatementRow[] {
+  const current = billingMonth.match(/^(\d{4})-(\d{1,2})/);
+  const currentIndex = current ? Number(current[1]) * 12 + Number(current[2]) : 0;
+  const awaitingPreviousPeriod = new Set(currentRows.filter((row) => row.annualBilling?.role === 'current_month'
+    && !row.annualBilling.recognizeOnInvoice
+    && (() => { const start = row.annualBilling.periodStart?.match(/^(\d{4})[/-](\d{1,2})/); return start && Number(start[1]) * 12 + Number(start[2]) > currentIndex; })()).map((row) => row.invoiceKey));
+  return annualRecognitionRows(previousRows, billingMonth).filter((row) => awaitingPreviousPeriod.has(row.key.replace(/:recognition$/, '')));
+}
+
 export type StatementBillingCode = { billing_code_id: string; tenant_id: string | null; issue_code: string; recipient_name: string; invoice_display_name: string | null; tenant?: { tenant_name: string } | { tenant_name: string }[] | null };
 
 export function includeUnbilledCodes(rows: StatementRow[], codes: StatementBillingCode[]): StatementRow[] {

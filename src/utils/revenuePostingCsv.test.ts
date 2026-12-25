@@ -19,6 +19,14 @@ test('請求月に一括計上すると年払いも発行日に全額を売上�
   assert.deepEqual(simplified(buildRevenueEntries(input, accounts)).map((row) => [row.date, row.debit, row.credit, row.amount]), [['2026/11/15', '1530', '4100', 1320000]]);
 });
 
+test('前回年払いの最終月は新しい年払い請求と別に月次計上する', () => {
+  const input = source(0, '2026-01-01', '2026-12-31');
+  input.billingMonth = '2026-12-01';
+  input.sourceKey = 'annual-prior:invoice-1';
+  input.rows[0].annualBilling = { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 1200000, periodStart: '2026/1/1', periodEnd: '2026/12/31', billedMonth: '2025-12-01' };
+  assert.deepEqual(simplified(buildRevenueEntries(input, accounts)).map((row) => [row.debit, row.credit, row.amount]), [['1530', '4100', 110000]]);
+});
+
 test('請求月に一括計上すると翌月分も発行日に売上計上する', () => {
   const input = source(10000, '2026-12-01', '2026-12-31');
   input.issuedOn = '2026-11-15';
