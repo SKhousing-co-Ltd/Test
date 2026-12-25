@@ -7,10 +7,18 @@ import { aggregateMeterLines, alignCrossBillingRows, annualRecognitionRows, prev
 test('storage rent is billed as warehouse fee and a storage-only tenant has warehouse floor', async () => {
   const storage = { ...source('c1', 'A', 10000), unit_type: 'storage', monthly_common_charge_amount: 3000 };
   const { sheet } = await buildInvoiceSheet(fakeClient({ billing_code: [code('A', '1001')], lease_contract: [terms('c1')] }, [storage]), 'p', 'property', 2026, 10);
-  assert.equal(sheet.rows[0].values[11], '倉庫料');
-  assert.equal(sheet.rows[0].values[15], '13,000');
+  assert.deepEqual(sheet.rows.map((row) => [row.values[11], row.values[15]]), [['倉庫料', '10,000'], ['倉庫料', '3,000']]);
   assert.equal(sheet.rows[0].floor, '倉庫');
   assert.equal(billingFloorForTenant([{ floorLabel: '1F', unitType: 'office' }, { floorLabel: 'B1F', unitType: 'storage' }]), '1');
+});
+
+test('office and storage held by one tenant keep office common charge separate from storage fee', async () => {
+  const office = { ...source('office', 'A', 511212), monthly_common_charge_amount: 201188 };
+  const storage = { ...source('storage', 'A', 77900), unit_type: 'storage', unit_code: '1F倉庫', monthly_common_charge_amount: 172980 };
+  const { sheet } = await buildInvoiceSheet(fakeClient({ billing_code: [code('A', '2702')], lease_contract: [terms('office'), terms('storage')] }, [office, storage]), 'p', '神戸', 2026, 12);
+  assert.deepEqual(sheet.rows.map((row) => [row.values[11], row.values[15]]), [
+    ['賃料', '511,212'], ['共益費', '201,188'], ['倉庫料', '77,900'], ['倉庫料', '172,980'],
+  ]);
 });
 
 const meterLine = (patch: Partial<MeterLine> = {}): MeterLine => ({ lineItemId: 'electricity', name: '電気代', chargeType: '電気代', invoiceNo: 1, usage: 0, unit: 'kWh', unitPrice: 30, amount: 0, periodPatternId: 'monthly', note: '', isMeterCalculated: true, ...patch });
