@@ -291,7 +291,7 @@ function toRentRollRow(source: RentRollSource, asOfDate: string): RentRollRow {
     !source.lease_contract_id || isParking
       ? "—"
       : source.lease_term_type === "ordinary"
-        ? `${source.contract_start_date ?? "開始日未設定"} ～ 無期限`
+        ? `${source.contract_start_date ?? "開始日未設定"} ～ ${source.contract_end_date ?? "無期限"}`
         : source.lease_term_type === "fixed_term"
           ? `${source.contract_start_date ?? "開始日未設定"} ～ ${source.contract_end_date ?? "終了日未設定"}`
           : `${source.contract_start_date ?? "開始日未設定"} ～ ${source.contract_end_date ?? "未確認"}`;
