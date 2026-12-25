@@ -167,6 +167,7 @@ const contractStatusLabels: Record<string, string> = {
   active: '契約中',
   terminated: '解約済',
   expired: '満了',
+  cancelled: '取り消し',
 };
 
 function asNumber(value: string): number | null {

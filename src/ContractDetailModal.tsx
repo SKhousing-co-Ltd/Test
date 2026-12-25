@@ -181,7 +181,7 @@ type ContractDetailModalProps = {
 const currency = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 });
 const number = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 });
 export const statusLabels: Record<string, string> = {
-  draft: '下書き', active: '契約中', scheduled: '解約予定', terminated: '終了', expired: '満了',
+  draft: '下書き', active: '契約中', scheduled: '解約予定', terminated: '終了', expired: '満了', cancelled: '取り消し',
 };
 
 export function date(value: string | null): string {

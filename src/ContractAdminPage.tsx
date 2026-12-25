@@ -587,7 +587,7 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
                           >
                             <span className="contract-admin-candidate-heading">
                               <strong>{contract.tenant?.tenant_name ?? "契約先未設定"}</strong>
-                              <span>{contract.contract_status === "active" ? "有効" : contract.contract_status === "draft" ? "下書き" : contract.contract_status === "terminated" ? "解約済" : contract.contract_status === "expired" ? "期限切れ" : contract.contract_status}</span>
+                              <span>{contract.contract_status === "active" ? "有効" : contract.contract_status === "draft" ? "下書き" : contract.contract_status === "scheduled" ? "解約予定" : contract.contract_status === "terminated" ? "解約済" : contract.contract_status === "expired" ? "期限切れ" : contract.contract_status === "cancelled" ? "取り消し" : contract.contract_status}</span>
                             </span>
                             <span className="contract-admin-candidate-meta">
                               {contract.contract_type ? contractTypeLabels[contract.contract_type] ?? contract.contract_type : "種別未設定"}
