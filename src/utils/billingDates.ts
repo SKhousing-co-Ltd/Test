@@ -123,6 +123,14 @@ export function annualPeriodLabel(billingMonth: number, startOffset: number): st
 export const annualStartYear = (billingMonth: number, offset: number) => Math.floor((billingMonth - 1 + offset) / 12);
 export const annualStartMonth = (billingMonth: number, offset: number) => ((billingMonth - 1 + offset) % 12 + 12) % 12 + 1;
 export const annualStartOffset = (billingMonth: number, year: number, month: number) => year * 12 + month - billingMonth;
+export function annualBillingYearForMonth(year: number, month: number, billingMonth: number, startOffset: number): number {
+  const target = year * 12 + month - 1;
+  for (let billedYear = year - 2; billedYear <= year + 2; billedYear += 1) {
+    const first = billedYear * 12 + billingMonth - 1 + startOffset;
+    if (target >= first && target < first + 12) return billedYear;
+  }
+  throw new Error('年払いの対象期間を確認できません。');
+}
 export const termsDueLabel = (terms: Pick<BillingTerms, 'due_month_offset' | 'due_day_of_month' | 'due_holiday_adjustment'>) => `${terms.due_month_offset ? '翌月' : '当月'}${terms.due_day_of_month === 0 ? '末日' : `${terms.due_day_of_month}日`}（土日祝は${terms.due_holiday_adjustment === 'previous' ? '前日' : '翌日'}）`;
 export const termsPeriodLabel = (terms: Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'>) => terms.is_annual_billing
   ? `年払い（${terms.annual_billing_month ?? '?'}月請求・${annualPeriodLabel(terms.annual_billing_month ?? 1, terms.annual_start_offset ?? 1)}）`

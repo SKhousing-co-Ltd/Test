@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import Encoding from 'encoding-japanese';
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
-import { buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, saveInvoiceSheet, type InvoiceRow, type InvoiceSheet } from './utils/invoiceSheet';
+import { annualRecognitionRows, buildInvoiceSheet, loadSavedInvoiceSheet, resolveCrossAssetRows, saveInvoiceSheet, type InvoiceRow, type InvoiceSheet } from './utils/invoiceSheet';
 import { buildRevenueEntries, consolidateRevenueRows, renderRevenueCsv, type JournalEntry, type PostingSource, type RevenueAccount, type RevenueStatementOrder } from './utils/revenuePostingCsv';
 import type { BillingTerms } from './utils/billingDates';
 import './RevenuePostingPanel.css';
@@ -71,8 +71,9 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
       const termsResult = contractIds.length ? await client.from('lease_contract').select('lease_contract_id,period_month_offset,is_annual_billing,annual_billing_month,annual_start_offset').in('lease_contract_id', contractIds) : { data: [], error: null };
       if (termsResult.error) throw new Error(`契約の請求期間を読み込めませんでした: ${termsResult.error.message}`);
       const termsById = new Map((termsResult.data as Array<ContractPeriod & { lease_contract_id: string }>).map((row) => [row.lease_contract_id, row]));
-      const contractPeriodFor = (tenantId: string): ContractPeriod | undefined => {
-        const terms = [...(contractIdsByTenant.get(tenantId) ?? [])].map((id) => termsById.get(id)).filter((row): row is ContractPeriod & { lease_contract_id: string } => Boolean(row));
+      const contractPeriodFor = (tenantId: string, invoiceRows: InvoiceRow[]): ContractPeriod | undefined => {
+        const annual = invoiceRows.some((row) => row.annualBilling);
+        const terms = [...(contractIdsByTenant.get(tenantId) ?? [])].map((id) => termsById.get(id)).filter((row): row is ContractPeriod & { lease_contract_id: string } => row !== undefined && row.is_annual_billing === annual);
         if (new Set(terms.map((row) => JSON.stringify([row.period_month_offset, row.is_annual_billing, row.annual_billing_month, row.annual_start_offset]))).size > 1) throw new Error('同じテナントの契約に異なる請求期間が設定されています。契約情報を確認してください。');
         return terms[0];
       };
@@ -84,6 +85,10 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
         const sheet = saved?.sheet ?? (await buildInvoiceSheet(client, propertyId, propertyName, year, period.month)).sheet;
         setZeroEligible(sheet.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0));
         const physicalRows = await resolveCrossAssetRows(client, propertyId, year, period.month, sheet.rows);
+        let annualSourceSheet = sheet;
+        if (saved) try { annualSourceSheet = (await buildInvoiceSheet(client, propertyId, propertyName, year, period.month)).sheet; } catch { /* 保存済み請求書は引き続き表示する。 */ }
+        const annualMetadata = new Map(annualSourceSheet.rows.filter((row) => row.annualBilling?.billedMonth).map((row) => [`${row.invoiceKey}:${row.chargeType}`, row.annualBilling!]));
+        for (const row of physicalRows) if (row.annualBilling && !row.annualBilling.billedMonth) row.annualBilling = { ...row.annualBilling, ...annualMetadata.get(`${row.invoiceKey}:${row.chargeType}`) };
         const linkedAssetIds = [...new Set(sheet.rows.map((row) => row.billedByAssetId).filter((id): id is string => Boolean(id)))];
         const linkedSheets = await Promise.all(linkedAssetIds.map((id) => loadSavedInvoiceSheet(client, id, year, period.month)));
         const issuedCrossContracts = new Map<string, string>();
@@ -92,7 +97,17 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
         }
         const grouped = new Map<string, InvoiceRow[]>();
         for (const row of physicalRows) if ((!row.sourceAssetId || row.sourceAssetId === propertyId) && (sheet.invoiceStatuses?.[row.invoiceKey]?.state === 'issued' || (row.billedByAssetId && row.sourceContractId && issuedCrossContracts.has(row.sourceContractId)))) grouped.set(row.invoiceKey, [...(grouped.get(row.invoiceKey) ?? []), row]);
-        for (const [sourceKey, rows] of grouped) next.push({ sourceKind: 'monthly', sourceKey, rows, sheet, billingMonth, issuedOn: rows[0].sourceContractId ? issuedCrossContracts.get(rows[0].sourceContractId) || sheet.invoiceIssueDate || '' : sheet.invoiceIssueDate || issuedOn(sheet.invoiceStatuses?.[sourceKey]?.issuedAt) || '', propertyCode, propertyName, contractPeriod: contractPeriodFor(rows[0].tenantId), label: `${rows[0].values[1]} ${rows[0].values[2] || rows[0].tenantName}` });
+        for (const [sourceKey, rows] of grouped) next.push({ sourceKind: 'monthly', sourceKey, rows, sheet, billingMonth, issuedOn: rows[0].sourceContractId ? issuedCrossContracts.get(rows[0].sourceContractId) || sheet.invoiceIssueDate || '' : sheet.invoiceIssueDate || issuedOn(sheet.invoiceStatuses?.[sourceKey]?.issuedAt) || '', propertyCode, propertyName, contractPeriod: contractPeriodFor(rows[0].tenantId, rows), label: `${rows[0].values[1]} ${rows[0].values[2] || rows[0].tenantName}` });
+        for (const recognition of annualRecognitionRows(annualSourceSheet.rows, billingMonth)) {
+          const invoiceKey = recognition.key.replace(/:recognition$/, '');
+          if (grouped.has(invoiceKey)) continue;
+          const invoiceRows = annualSourceSheet.rows.filter((row) => row.invoiceKey === invoiceKey);
+          const annualLines = invoiceRows.filter((row) => row.annualBilling?.role === 'recognition' && row.annualBilling.billedMonth && row.annualBilling.billedMonth > billingMonth);
+          if (!annualLines.length) continue;
+          const header = invoiceRows[0]?.values ?? [];
+          const rows = annualLines.map((row, index) => index ? row : { ...row, values: row.values.map((value, column) => [1, 2].includes(column) ? header[column] || value : value) });
+          next.push({ sourceKind: 'monthly', sourceKey: `annual-accrual:${invoiceKey}`, rows, sheet: annualSourceSheet, billingMonth, issuedOn: billingMonth, propertyCode, propertyName, contractPeriod: contractPeriodFor(rows[0].tenantId, rows), label: `${header[1] || ''} ${header[2] || rows[0].tenantName} 年払い計上分` });
+        }
       }
       const seenSpots = new Set<string>();
       for (const record of allSheets.data ?? []) {
@@ -100,7 +115,7 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
         for (const spot of sheet.spotInvoices ?? []) {
           if (spot.postingMonth !== billingMonth || spot.state !== 'issued' || seenSpots.has(spot.id)) continue;
           seenSpots.add(spot.id);
-          next.push({ sourceKind: 'spot', sourceKey: spot.id, rows: spot.rows, sheet, billingMonth, issuedOn: issuedOn(spot.issuedAt), propertyCode, propertyName, contractPeriod: contractPeriodFor(spot.rows[0]?.tenantId ?? ''), label: `${spot.rows[0]?.values[1] ?? ''} ${spot.rows[0]?.values[2] || spot.rows[0]?.tenantName || 'スポット'}` });
+          next.push({ sourceKind: 'spot', sourceKey: spot.id, rows: spot.rows, sheet, billingMonth, issuedOn: issuedOn(spot.issuedAt), propertyCode, propertyName, contractPeriod: contractPeriodFor(spot.rows[0]?.tenantId ?? '', spot.rows), label: `${spot.rows[0]?.values[1] ?? ''} ${spot.rows[0]?.values[2] || spot.rows[0]?.tenantName || 'スポット'}` });
         }
       }
       const due = ((dueResult.data ?? []) as Array<{ postingMonth: string; cells: string[] }>).map((entry) => ({ ...entry, immediate: false }));
@@ -174,7 +189,7 @@ export function RevenuePostingPanel({ propertyId, propertyName, period, statemen
     finally { setBusy(false); }
   };
   const monthConfirmed = confirmed.filter((row) => row.billing_month === billingMonth && !row.released_at);
-  const zeroMode = zeroConfirmed || (zeroEligible && !dueEntries.length && candidates.every((source) => source.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0)));
+  const zeroMode = zeroConfirmed || (zeroEligible && !dueEntries.length && candidates.every((source) => !source.sourceKey.startsWith('annual-accrual:') && source.rows.every((row) => Number(row.values[15].replace(/,/g, '')) === 0)));
   const toolbar = document.getElementById('revenue-posting-toolbar');
   return <>{toolbar && createPortal(<button className="revenue-posting-export-button" type="button" disabled={loading || busy || (!monthConfirmed.length && !zeroMode && !candidates.length && !dueEntries.length)} onClick={() => void (zeroMode && !monthConfirmed.length ? toggleZeroConfirmation() : monthConfirmed.length ? release() : exportCsv())}>{monthConfirmed.length || zeroConfirmed ? '確定取消' : '確定'}</button>, toolbar)}<section className="revenue-posting-panel">
     {error && <p role="alert" className="revenue-posting-error">{error}</p>}{notice && <p role="status" className="revenue-posting-notice">{notice}</p>}

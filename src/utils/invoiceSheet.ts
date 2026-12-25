@@ -5,7 +5,7 @@
 //   保存     … 手で直した内容も含めて、物件・請求月ごとに tenant_invoice_sheet へ保存します。
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadSavedTenantOrder, orderTenants, tenantComparator } from './tenantOrder.ts';
-import { defaultBillingTerms, periodRange, periodText, termsDueDate, termsPeriod, termsPeriodLabel, type BillingTerms } from './billingDates.ts';
+import { annualBillingYearForMonth, defaultBillingTerms, periodRange, periodText, termsDueDate, termsPeriod, termsPeriodLabel, type BillingTerms } from './billingDates.ts';
 import { loadMeterInvoiceData } from './meterReadingStore.ts';
 import { defaultInvoiceSubject } from './invoiceSubject.ts';
 import type { MeterInvoiceLine } from './meterReading';
@@ -680,10 +680,11 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       };
       if (!fixedPeriod) {
         const billedMonth = terms.annual_billing_month ?? month;
-        const billedYear = calendarYear - Number(month < billedMonth);
         const startOffset = terms.annual_start_offset ?? 1;
+        const billedYear = annualBillingYearForMonth(calendarYear, month, billedMonth, startOffset);
         const annualRange = periodRange(billedYear, billedMonth, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
-        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, '請求済'), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end, billedMonth: `${billedYear}-${String(billedMonth).padStart(2, '0')}-01` } }];
+        const noteSuffix = calendarYear * 12 + month < billedYear * 12 + billedMonth ? '請求予定' : '請求済';
+        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, noteSuffix), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end, billedMonth: `${billedYear}-${String(billedMonth).padStart(2, '0')}-01` } }];
       }
 
       const startOffset = terms.annual_start_offset ?? 1;
@@ -822,6 +823,7 @@ export async function saveInvoiceSheet(client: SupabaseClient, propertyId: strin
 export type StatementRow = {
   key: string; tenantId: string; code: string; floor: string; tenantName: string;
   amounts: Record<string, number>; counts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
+  annualBillingLabel?: string;
 };
 export function statementRows(rows: InvoiceRow[]): StatementRow[] {
   const result = new Map<string, StatementRow>();
@@ -848,7 +850,6 @@ export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string):
   for (const row of rows) if (row.annualBilling && row.annualBilling.role !== 'prepaid') annualByInvoice.set(row.invoiceKey, [...(annualByInvoice.get(row.invoiceKey) ?? []), row]);
   const [year, month] = billingMonth.slice(0, 7).split('-').map(Number);
   return [...annualByInvoice].flatMap(([invoiceKey, lines]) => {
-    if (lines.some((line) => line.annualBilling?.role !== 'recognition')) return [];
     const start = lines.map((line) => (line.annualBilling?.periodStart ?? line.values[20])?.match(/^(\d{4})[/-](\d{1,2})[/-]\d{1,2}/) ?? line.values[10]?.match(/^(\d{4})\/(\d{1,2})\/\d{1,2}～/)).find(Boolean);
     if (!start) return [];
     const index = (year - Number(start[1])) * 12 + month - Number(start[2]);
@@ -861,8 +862,8 @@ export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string):
     const firstType = lines[0]?.chargeType;
     if (index === 0 && firstType) amounts[firstType] = (amounts[firstType] ?? 0) + recognized.net - monthly;
     const billedMonth = lines.find((line) => line.annualBilling?.billedMonth)?.annualBilling?.billedMonth;
-    const tenantName = billedMonth ? `${statement.tenantName} ※${Number(billedMonth.slice(0, 4))}年${Number(billedMonth.slice(5, 7))}月請求分` : statement.tenantName;
-    return [{ ...statement, key: `${invoiceKey}:recognition`, tenantName, amounts, counts: {}, subtotal: recognized.net, tax: recognized.tax, total: recognized.total }];
+    const annualBillingLabel = billedMonth ? `※${Number(billedMonth.slice(0, 4))}年${Number(billedMonth.slice(5, 7))}月請求分` : undefined;
+    return [{ ...statement, key: `${invoiceKey}:recognition`, annualBillingLabel, amounts, counts: {}, subtotal: recognized.net, tax: recognized.tax, total: recognized.total }];
   });
 }
 

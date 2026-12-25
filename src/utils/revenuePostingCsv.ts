@@ -1,4 +1,4 @@
-import { parseAmount, recalcInvoices, type InvoiceRow, type InvoiceSheet } from './invoiceSheet.ts';
+import { parseAmount, recalcInvoices, splitAnnualBillingTotals, type InvoiceRow, type InvoiceSheet } from './invoiceSheet.ts';
 import { termsPeriod, type BillingTerms } from './billingDates.ts';
 
 export type RevenueAccount = { charge_type_name: string; is_fixed_charge: boolean; revenue_account_code: string | null; revenue_subaccount_code: string | null };
@@ -93,6 +93,19 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
   calculated.forEach((row, index) => {
     const net = parseAmount(row.values[15])!;
     const gross = net + taxes[index];
+    if (!gross && row.annualBilling?.role === 'recognition' && row.annualBilling.billedMonth && billMonth < row.annualBilling.billedMonth) {
+      const periodStart = row.annualBilling.periodStart;
+      const first = periodStart ? month(periodStart) : '';
+      const recognitionIndex = first ? (Number(billMonth.slice(0, 4)) - Number(first.slice(0, 4))) * 12 + Number(billMonth.slice(5, 7)) - Number(first.slice(5, 7)) : -1;
+      if (recognitionIndex >= 0 && recognitionIndex < 12) {
+        const account = accountMap.get(row.chargeType);
+        if (!account?.revenue_account_code) throw new Error(`${row.values[11] || row.chargeType}の計上科目が未設定です。`);
+        const allocation = splitAnnualBillingTotals(row.annualBilling.monthlyNetAmount * 12);
+        const recognized = recognitionIndex === 0 ? allocation.currentMonth : allocation.monthlyRecognition;
+        const note = postingNote(source.propertyName, invoice.values[2] || row.tenantName);
+        entries.push(journal(billMonth, '1530', '', account.revenue_account_code, account.revenue_subaccount_code ?? '', recognized.total, code, source.propertyCode, note, true));
+      }
+    }
     if (!gross) return;
     const account = accountMap.get(row.chargeType);
     const credit = row.postingAccountCode || (row.depositId ? '3600' : account?.revenue_account_code);
@@ -108,6 +121,11 @@ export function buildRevenueEntries(source: PostingSource, accounts: RevenueAcco
     if (span < 1 || (span > 1 && (span !== 12 || start < billMonth && !row.annualBilling))) throw new Error(`${row.values[11] || row.chargeType}の対象期間は計上ルールを確認してください。`);
     if (span === 12) {
       const baseNet = Math.floor(net / 12); const baseTax = Math.floor(taxes[index] / 12);
+      const currentIndex = (Number(billMonth.slice(0, 4)) - Number(start.slice(0, 4))) * 12 + Number(billMonth.slice(5, 7)) - Number(start.slice(5, 7));
+      if (currentIndex >= 0 && currentIndex < 12 && row.annualBilling) {
+        const currentAmount = currentIndex === 0 ? gross - (baseNet + baseTax) * 11 : baseNet + baseTax;
+        entries.push(journal(issueDate, '1530', '', credit, creditSub, currentAmount, code, source.propertyCode, note, true));
+      }
       const future = Array.from({ length: 12 }, (_, offset) => ({ postingMonth: nextMonth(start, offset), amount: offset === 0 ? gross - (baseNet + baseTax) * 11 : baseNet + baseTax }))
         .filter((part) => part.postingMonth > billMonth);
       const futureTotal = future.reduce((sum, part) => sum + part.amount, 0);
