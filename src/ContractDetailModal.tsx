@@ -231,7 +231,7 @@ export function leaseTermLabel(value: ContractDetail['lease_term_type']): string
 }
 
 export function contractPeriod(contract: ContractDetail): string {
-  if (contract.lease_term_type === 'ordinary') return `${date(contract.contract_start_date)} ～ 無期限`;
+  if (contract.lease_term_type === 'ordinary') return `${date(contract.contract_start_date)} ～ ${contract.contract_end_date ? date(contract.contract_end_date) : '無期限'}`;
   if (contract.lease_term_type === 'fixed_term') return `${date(contract.contract_start_date)} ～ ${date(contract.contract_end_date)}`;
   return `${date(contract.contract_start_date)} ～ ${date(contract.contract_end_date)}（形態未確認）`;
 }
