@@ -568,7 +568,7 @@ a {
   font-size: 11px;
 }
 .page-content {
-  max-width: 1500px;
+  max-width: none;
   margin: 0 auto;
   padding: 24px clamp(16px, 2vw, 32px) 40px;
 }
