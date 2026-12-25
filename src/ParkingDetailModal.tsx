@@ -13,6 +13,7 @@ type MainContractCandidate = {
   tenant_name: string;
   contract_start_date: string | null;
   contract_end_date: string | null;
+  contract_status: string;
   unit_labels: string;
 };
 type MainContractUnitChoice = {
@@ -20,6 +21,8 @@ type MainContractUnitChoice = {
   floor_label: string | null;
   unit_code: string;
   unit_name: string | null;
+  lease_start_date: string | null;
+  lease_end_date: string | null;
 };
 type ParkingSpaceDetail = {
   space_number: string;
@@ -184,6 +187,10 @@ function currency(value: number): string {
   return `${Math.round(value).toLocaleString('ja-JP')}円`;
 }
 
+function periodsOverlap(startA: string | null, endA: string | null, startB: string | null, endB: string | null): boolean {
+  return (!endA || !startB || startB <= endA) && (!endB || !startA || endB >= startA);
+}
+
 function unitStatusAtDate(startDate: string | null, endDate: string | null, asOfDate: string): 'before' | 'active' | 'ended' {
   if (startDate && startDate > asOfDate) return 'before';
   if (endDate && endDate < asOfDate) return 'ended';
@@ -296,7 +303,7 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
       const [spaceResult, tenantResult, contractCandidateResult, feeHistoryResult] = await Promise.all([
         supabase.from('parking_space_master').select('space_number, length_mm, width_mm, height_mm, weight_limit_kg').eq('unit_id', row.unit_id).single(),
         supabase.from('tenant_master').select('tenant_id, tenant_name').order('tenant_name'),
-        supabase.from('parking_main_contract_candidate').select('*').eq('property_id', row.property_id),
+        supabase.from('parking_main_contract_candidate_for_period').select('*').eq('property_id', row.property_id),
         row.lease_contract_unit_id
           ? supabase.from('parking_fee_history').select('parking_fee_history_id, parking_scope, main_lease_contract_unit_id, monthly_parking_fee, effective_from, effective_to, source_import_batch_id, source_import_row_id, source_file_name, source_sheet_name, source_row_number').eq('parking_lease_contract_unit_id', row.lease_contract_unit_id).order('effective_from')
           : Promise.resolve({ data: [], error: null }),
@@ -440,15 +447,20 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
     const current = tenants.find((tenant) => tenant.tenant_id === form.tenant_id);
     const choices = (normalized
       ? tenants.filter((tenant) => tenant.tenant_name.normalize('NFKC').toLocaleLowerCase('ja-JP').includes(normalized))
-      : tenants.filter((tenant) => mainContracts.some((contract) => contract.tenant_id === tenant.tenant_id))).slice(0, 60);
+      : tenants.filter((tenant) => mainContracts.some((contract) => contract.tenant_id === tenant.tenant_id && periodsOverlap(form.contract_start_date || null, form.contract_end_date || null, contract.contract_start_date, contract.contract_end_date)))).slice(0, 60);
     if (current && !choices.some((tenant) => tenant.tenant_id === current.tenant_id)) choices.unshift(current);
     return choices;
   }, [form.tenant_id, mainContracts, tenantQuery, tenants]);
 
   const contractChoices = useMemo(
-    () => mainContracts.filter((contract) => contract.tenant_id === form.tenant_id),
-    [form.tenant_id, mainContracts],
+    () => mainContracts.filter((contract) => contract.tenant_id === form.tenant_id && periodsOverlap(form.contract_start_date || null, form.contract_end_date || null, contract.contract_start_date, contract.contract_end_date)),
+    [form.contract_end_date, form.contract_start_date, form.tenant_id, mainContracts],
   );
+  useEffect(() => {
+    if (loading || form.parking_scope !== 'internal' || !form.main_lease_contract_id) return;
+    if (contractChoices.some((contract) => contract.lease_contract_id === form.main_lease_contract_id)) return;
+    setForm((current) => ({ ...current, main_lease_contract_id: '', main_lease_contract_unit_id: '' }));
+  }, [contractChoices, form.main_lease_contract_id, form.parking_scope, loading]);
   useEffect(() => {
     if (!supabase || !form.main_lease_contract_id || form.parking_scope !== 'internal') {
       setMainContractUnitChoices([]);
@@ -460,7 +472,7 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
     void (async () => {
       const { data: contractUnits, error: contractUnitsError } = await supabase
         .from('lease_contract_unit')
-        .select('lease_contract_unit_id, unit_id')
+        .select('lease_contract_unit_id, unit_id, lease_start_date, lease_end_date')
         .eq('lease_contract_id', form.main_lease_contract_id);
       if (contractUnitsError) {
         if (!cancelled) {
@@ -484,7 +496,9 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
       const unitById = new Map((units ?? []).filter((unit) => unit.unit_type !== 'parking' && unit.unit_type !== 'bicycle_parking').map((unit) => [unit.unit_id, unit]));
       const choices = (contractUnits ?? []).flatMap((item) => {
         const unit = unitById.get(item.unit_id);
-        return unit ? [{ lease_contract_unit_id: item.lease_contract_unit_id, floor_label: unit.floor_label, unit_code: unit.unit_code, unit_name: unit.unit_name }] : [];
+        return unit && periodsOverlap(form.contract_start_date || null, form.contract_end_date || null, item.lease_start_date, item.lease_end_date)
+          ? [{ lease_contract_unit_id: item.lease_contract_unit_id, floor_label: unit.floor_label, unit_code: unit.unit_code, unit_name: unit.unit_name, lease_start_date: item.lease_start_date, lease_end_date: item.lease_end_date }]
+          : [];
       }).sort((left, right) => collator.compare(`${left.floor_label ?? ''} ${left.unit_code}`, `${right.floor_label ?? ''} ${right.unit_code}`));
       setMainContractUnitChoices(choices);
       setForm((current) => {
@@ -494,7 +508,7 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
       setMainContractUnitChoicesLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [form.main_lease_contract_id, form.parking_scope]);
+  }, [form.contract_end_date, form.contract_start_date, form.main_lease_contract_id, form.parking_scope]);
   const filteredApprovalCandidates = useMemo(() => {
     const normalized = approvalQuery.normalize('NFKC').toLocaleLowerCase('ja-JP').trim();
     if (!normalized) return approvalCandidates;
@@ -756,7 +770,7 @@ export function ParkingDetailModal({ row, canManage, onClose, onSaved }: {
               <FormField label="主契約" value={form.parking_scope === 'internal' ? mainContractLabel : '対象外'} editing={editing && form.parking_scope === 'internal'}>
                 {form.parking_scope === 'internal' ? <select value={form.main_lease_contract_id} onChange={(event) => { set('main_lease_contract_id', event.target.value); set('main_lease_contract_unit_id', ''); setMainContractUnitChoices([]); }}>
                   <option value="">主契約を選択</option>
-                  {contractChoices.map((contract) => <option key={contract.lease_contract_id} value={contract.lease_contract_id}>{contract.unit_labels} / {displayDate(contract.contract_start_date)}</option>)}
+                  {contractChoices.map((contract) => <option key={contract.lease_contract_id} value={contract.lease_contract_id}>{contract.unit_labels} / {displayDate(contract.contract_start_date)}～{displayDate(contract.contract_end_date)}{contract.contract_status !== 'active' ? `（${contract.contract_status === 'terminated' ? '解約済み' : contract.contract_status}）` : ''}</option>)}
                 </select> : null}
               </FormField>
               {form.parking_scope === 'internal' ? <FormField label="駐車料を紐づける主契約区画" value={mainContractUnitDisplay} editing={editing}>
