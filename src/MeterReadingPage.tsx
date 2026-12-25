@@ -369,7 +369,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
     const rows = Array.from({ length: next }, (_, index) => tenant.rows[index] ?? { ...tenant.rows[0], id: newId(), invoiceNo: index + 1, fixedCharges: {}, splitLabel: '', invoiceNote: '', unitIds: [], billingUnitIds: [] });
     updateTenant(tenant.id, { rows });
   };
-  const toggleSplitItem = (tenant: TenantConfig, item: 'rent' | 'common' | 'storage' | 'variable', checked: boolean) => updateTenant(tenant.id, {
+  const toggleSplitItem = (tenant: TenantConfig, item: 'rent' | 'common' | 'storage' | 'signage' | 'variable', checked: boolean) => updateTenant(tenant.id, {
     rows: tenant.rows.map((row) => ({
       ...row,
       splitItems: checked
@@ -942,7 +942,7 @@ export function MeterReadingPage({ propertyId, period, settingsOnly = false }: {
                 <label className="meter-check"><input type="checkbox" checked={tenant.splitEnabled} onChange={(event) => { updateTenant(tenant.id, { splitEnabled: event.target.checked }); if (!event.target.checked) setSplitCount(tenant, 1); else if (tenant.rows.length < 2) setSplitCount(tenant, 2); }} />分割する</label>
                 {tenant.splitEnabled && <input type="number" min="1" max="9" className="meter-narrow" value={tenant.rows.length} onChange={(event) => setSplitCount(tenant, Number(event.target.value))} />}
               </span> : null}</td>
-              <td className="meter-split-items-cell">{index === 0 && tenant.splitEnabled ? <details><summary>{(row.splitItems ?? ['rent', 'common', 'storage', 'variable']).filter((value) => value !== 'storage' || hasStorageLineItem).length}項目</summary>{([['rent', '賃料'], ['common', '共益費'], ...(hasStorageLineItem ? [['storage', '倉庫料'] as const] : []), ['variable', '変動費']] as const).map(([value, label]) => <label key={value} className="meter-check"><input type="checkbox" checked={(row.splitItems ?? ['rent', 'common', 'storage', 'variable']).includes(value)} onChange={(event) => toggleSplitItem(tenant, value, event.target.checked)} />{label}</label>)}</details> : <span className="meter-muted">—</span>}</td>
+              <td className="meter-split-items-cell">{index === 0 && tenant.splitEnabled ? <details><summary>{(row.splitItems ?? ['rent', 'common', 'storage', 'variable']).filter((value) => value !== 'storage' || hasStorageLineItem).length}項目</summary>{([['rent', '賃料'], ['common', '共益費'], ...(hasStorageLineItem ? [['storage', '倉庫料'] as const] : []), ['signage', '看板料'], ['variable', '変動費']] as const).map(([value, label]) => <label key={value} className="meter-check"><input type="checkbox" checked={(row.splitItems ?? ['rent', 'common', 'storage', 'variable']).includes(value)} onChange={(event) => toggleSplitItem(tenant, value, event.target.checked)} />{label}</label>)}</details> : <span className="meter-muted">—</span>}</td>
               {tenants.some((item) => item.splitEnabled) && <td className="meter-row-units">{tenant.splitEnabled
                 ? tenantBillingUnitOptions(tenant.id).map((unit) => <label key={unit.id} className="meter-check"><input type="checkbox" checked={unit.billingUnitId ? (row.billingUnitIds ?? []).includes(unit.billingUnitId) : unit.memberUnitIds.length > 0 && unit.memberUnitIds.every((id) => row.unitIds.includes(id))} onChange={(event) => unit.billingUnitId ? toggleRowBillingUnit(tenant, index, unit.billingUnitId, event.target.checked) : toggleRowUnits(tenant, index, unit.memberUnitIds, event.target.checked)} />{unit.label}</label>)
                 : <span className="meter-muted">—</span>}</td>}

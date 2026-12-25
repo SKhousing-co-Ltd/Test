@@ -124,7 +124,7 @@ export type ContractRow = {
   // 分割した行を見分けるための名前です（3F など）。空欄なら「分割 n」と表示します。
   splitLabel: string;
   // データ分割の対象にする請求項目です。
-  splitItems?: Array<'rent' | 'common' | 'storage' | 'variable'>;
+  splitItems?: Array<'rent' | 'common' | 'storage' | 'signage' | 'variable'>;
   // 分割行から作る請求明細の備考先頭へ付ける文言です。
   invoiceNote?: string;
   // 分割した行が受け持つ区画です。どの行にも無い区画は1行目で計算します。

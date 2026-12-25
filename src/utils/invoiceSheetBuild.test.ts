@@ -295,6 +295,22 @@ test('看板契約のその他月額は請求書で看板料として表示す�
   assert.equal(sheet.rows[0].chargeType, '看板料');
 });
 
+test('看板料のデータ分割を選ぶと2枚を別行にし、選ばなければ合算する', async () => {
+  const signs = [
+    { ...source('sign1', 'A', 0), unit_type: 'signage', monthly_rent_amount: null, other_monthly_amount: 15000 },
+    { ...source('sign2', 'A', 0), unit_type: 'signage', monthly_rent_amount: null, other_monthly_amount: 22000 },
+  ];
+  const contracts = (split: boolean) => [
+    { meter_reading_contract_id: 'm1', tenant_id: 'A', row_no: 1, split_items: split ? ['signage'] : [], units: [{ unit_id: 'u-sign1' }] },
+    { meter_reading_contract_id: 'm2', tenant_id: 'A', row_no: 2, split_items: split ? ['signage'] : [], units: [{ unit_id: 'u-sign2' }] },
+  ];
+  const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('sign1'), terms('sign2')] };
+  const combined = (await buildInvoiceSheet(fakeClient({ ...tables, meter_reading_contract: contracts(false) }, signs), 'p', '物件', 2026, 12)).sheet;
+  assert.deepEqual(combined.rows.map((row) => [row.values[11], row.values[15]]), [['看板料', '37,000']]);
+  const separate = (await buildInvoiceSheet(fakeClient({ ...tables, meter_reading_contract: contracts(true) }, signs), 'p', '物件', 2026, 12)).sheet;
+  assert.deepEqual(separate.rows.map((row) => [row.values[11], row.values[15]]), [['看板料', '15,000'], ['看板料', '22,000']]);
+});
+
 test('駐輪場の駐車料金額列は駐輪場利用料として請求する', async () => {
   const bicycle = { ...source('c1', 'A', 0), unit_type: 'bicycle_parking', monthly_rent_amount: null, monthly_parking_amount: 1000 };
   const client = fakeClient({ billing_code: [code('A', '1001')], lease_contract: [terms('c1')] }, [bicycle]);

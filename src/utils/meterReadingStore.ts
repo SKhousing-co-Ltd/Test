@@ -71,7 +71,7 @@ type ContractRowRecord = {
   electric_billable: boolean; water_billable: boolean; gas_billable: boolean; surcharge_billable: Record<string, boolean> | null;
   electric_sum_mode: SumMode; water_sum_mode: SumMode; gas_sum_mode: SumMode;
   amount_rounding_mode: RoundingMode; note: string | null; split_label: string | null;
-  split_items: Array<'rent' | 'common' | 'storage' | 'variable'> | null; invoice_note: string | null;
+  split_items: Array<'rent' | 'common' | 'storage' | 'signage' | 'variable'> | null; invoice_note: string | null;
 };
 type ContractItemRow = { meter_reading_contract_id: string; asset_meter_sub_item_id: string; is_billable: boolean; unit_price: number | null; fixed_amount: number | null };
 
