@@ -484,6 +484,9 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
   };
   return (
     <section className="contract-admin-page">
+      {(error || message) && <div className="contract-admin-toast-stack" aria-live="polite">
+        {error ? <div className="contract-admin-toast error" role="alert"><span>{error}</span><button type="button" aria-label="閉じる" onClick={() => setError("")}>&times;</button></div> : <div className="contract-admin-toast success" role="status"><span>{message}</span><button type="button" aria-label="閉じる" onClick={() => setMessage("")}>&times;</button></div>}
+      </div>}
       <header>
         <p className="section-kicker">CONTRACT MASTER</p>
         <h2>契約台帳管理</h2>
@@ -491,8 +494,6 @@ export function ContractAdminPage({ selectedPropertyId, onPropertyChange }: { se
           物件を選択すると既存契約を絞り込み、選択した契約の内容を入力欄へ反映します。
         </p>
       </header>
-      {message && <p className="admin-notice">{message}</p>}
-      {error && <p className="admin-error">{error}</p>}
       <div className="contract-admin-selector">
         <label>
           物件
