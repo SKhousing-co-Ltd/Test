@@ -72,6 +72,7 @@ export type AnnualBillingRow = {
   accountingNetAmount: number;
   periodStart?: string;
   periodEnd?: string;
+  billedMonth?: string;
 };
 export type InvoiceRow = { id: string; invoiceKey: string; values: string[]; chargeType: string; tenantId: string; tenantName: string; floor: string; lineNoteRepeat?: boolean; manualPeriodOffset?: number | null; settlementUnitId?: string; sourceAssetId?: string; sourceRowId?: string; sourceSpotId?: string; billedByAssetId?: string; sourceContractId?: string; depositId?: string; guaranteeFeeId?: string; garageCertificateRecordId?: string; postingAccountCode?: string; postingSubaccountCode?: string; recurring?: { id: string; startMonth: string }; annualBilling?: AnnualBillingRow };
 
@@ -682,7 +683,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
         const billedYear = calendarYear - Number(month < billedMonth);
         const startOffset = terms.annual_start_offset ?? 1;
         const annualRange = periodRange(billedYear, billedMonth, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
-        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, '請求済'), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end } }];
+        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, '請求済'), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount, periodStart: annualRange.start, periodEnd: annualRange.end, billedMonth: `${billedYear}-${String(billedMonth).padStart(2, '0')}-01` } }];
       }
 
       const startOffset = terms.annual_start_offset ?? 1;
@@ -699,7 +700,7 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       ensureAnnualPattern(prepaidId, '年払い（前受金11カ月分）', startOffset + 1, startOffset + 11);
       const range = periodRangeByPattern[`terms-period:${startOffset}:${startOffset + 11}`] ?? periodRange(calendarYear, month, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
       ensureAnnualPattern(`terms-period:${startOffset}:${startOffset + 11}`, '年払い・12カ月分', startOffset, startOffset + 11);
-      return [{ id: `${key}:annual-charge`, name, ...common, unitPrice: yen.format(amount), note: annualNote(range.start, range.end, '（年払い）'), amount: amount * 12, periodPatternId: `terms-period:${startOffset}:${startOffset + 11}`, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 12, periodStart: range.start, periodEnd: range.end } }];
+      return [{ id: `${key}:annual-charge`, name, ...common, unitPrice: yen.format(amount), note: annualNote(range.start, range.end, '（年払い）'), amount: amount * 12, periodPatternId: `terms-period:${startOffset}:${startOffset + 11}`, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 12, periodStart: range.start, periodEnd: range.end, billedMonth: `${calendarYear}-${String(month).padStart(2, '0')}-01` } }];
     });
     const annualNet = fixedLineSpecs.filter((line) => line.annualBilling?.role !== 'recognition' && line.annualBilling).reduce((sum, line) => sum + line.amount, 0);
     if (annualNet > 0) annualBillingAllocations.push({ invoiceKey, ...splitAnnualBillingTotals(annualNet) });
@@ -859,7 +860,9 @@ export function annualRecognitionRows(rows: InvoiceRow[], billingMonth: string):
     const amounts = Object.fromEntries([...new Set(lines.map((line) => line.chargeType))].map((type) => [type, lines.filter((line) => line.chargeType === type).reduce((sum, line) => sum + (line.annualBilling?.monthlyNetAmount ?? 0), 0)]));
     const firstType = lines[0]?.chargeType;
     if (index === 0 && firstType) amounts[firstType] = (amounts[firstType] ?? 0) + recognized.net - monthly;
-    return [{ ...statement, key: `${invoiceKey}:recognition`, amounts, counts: {}, subtotal: recognized.net, tax: recognized.tax, total: recognized.total }];
+    const billedMonth = lines.find((line) => line.annualBilling?.billedMonth)?.annualBilling?.billedMonth;
+    const tenantName = billedMonth ? `${statement.tenantName} ※${Number(billedMonth.slice(0, 4))}年${Number(billedMonth.slice(5, 7))}月請求分` : statement.tenantName;
+    return [{ ...statement, key: `${invoiceKey}:recognition`, tenantName, amounts, counts: {}, subtotal: recognized.net, tax: recognized.tax, total: recognized.total }];
   });
 }
 

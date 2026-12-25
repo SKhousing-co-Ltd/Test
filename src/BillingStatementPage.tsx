@@ -126,7 +126,11 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         try {
           const currentRows = (await buildInvoiceSheet(supabase, propertyId, propertyName, calendarYear, period.month)).sheet.rows;
           const floors = new Map(currentRows.map((row) => [row.invoiceKey, row.floor]));
-          for (const row of displayRows) row.floor = floors.get(row.invoiceKey) ?? row.floor;
+          const annualTerms = new Map(currentRows.filter((row) => row.annualBilling?.billedMonth).map((row) => [`${row.invoiceKey}:${row.chargeType}`, row.annualBilling!]));
+          for (const row of displayRows) {
+            row.floor = floors.get(row.invoiceKey) ?? row.floor;
+            if (row.annualBilling && !row.annualBilling.billedMonth) row.annualBilling = { ...row.annualBilling, billedMonth: annualTerms.get(`${row.invoiceKey}:${row.chargeType}`)?.billedMonth };
+          }
         } catch { /* 契約情報が取れない場合は保存済みの階表示を使う。 */ }
         if (cancelled) return;
         const physicalRows = displayRows.filter((row) => !row.sourceAssetId || row.sourceAssetId === propertyId);

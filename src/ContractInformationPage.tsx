@@ -3,7 +3,7 @@ import { Field, contractPeriod, date, leaseTermLabel, money, statusLabels, type 
 import { supabase } from './lib/supabase';
 import { Dialog } from './components/Dialog';
 import './ContractInformationPage.css';
-import { annualPeriodLabel, annualStartOffsets, type BillingTerms } from './utils/billingDates';
+import { annualPeriodLabel, annualStartMonth, annualStartOffset, annualStartYear, type BillingTerms } from './utils/billingDates';
 
 import { ContractUtilityPricesSection } from './ContractUtilityPricesSection';
 import { ContractBillingUnitsSection } from './ContractBillingUnitsSection';
@@ -424,10 +424,17 @@ export function ContractInformationPage({ canEditBillingTerms }: { canEditBillin
                       {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}月</option>)}
                     </select>
                   </label>
-                  <select aria-label="年払いの請求期間" value={terms.annual_start_offset ?? 1} disabled={disabled} onChange={(event) => void updateBillingTerms({ annual_start_offset: Number(event.target.value) })}>
-                    {annualStartOffsets(terms.annual_billing_month ?? new Date().getMonth() + 1).map((offset) => <option key={offset} value={offset}>{annualPeriodLabel(terms.annual_billing_month ?? new Date().getMonth() + 1, offset)}</option>)}
-                    {!annualStartOffsets(terms.annual_billing_month ?? new Date().getMonth() + 1).includes(terms.annual_start_offset ?? 1) && <option value={terms.annual_start_offset ?? 1}>{annualPeriodLabel(terms.annual_billing_month ?? new Date().getMonth() + 1, terms.annual_start_offset ?? 1)}（既存設定）</option>}
-                  </select>
+                  <label>開始年
+                    <select aria-label="年払いの開始年" value={annualStartYear(terms.annual_billing_month ?? new Date().getMonth() + 1, terms.annual_start_offset ?? 1)} disabled={disabled} onChange={(event) => { const billingMonth = terms.annual_billing_month ?? new Date().getMonth() + 1; void updateBillingTerms({ annual_start_offset: annualStartOffset(billingMonth, Number(event.target.value), annualStartMonth(billingMonth, terms.annual_start_offset ?? 1)) }); }}>
+                      <option value={-1}>前年</option><option value={0}>当年</option><option value={1}>翌年</option>
+                    </select>
+                  </label>
+                  <label>開始月
+                    <select aria-label="年払いの開始月" value={annualStartMonth(terms.annual_billing_month ?? new Date().getMonth() + 1, terms.annual_start_offset ?? 1)} disabled={disabled} onChange={(event) => { const billingMonth = terms.annual_billing_month ?? new Date().getMonth() + 1; void updateBillingTerms({ annual_start_offset: annualStartOffset(billingMonth, annualStartYear(billingMonth, terms.annual_start_offset ?? 1), Number(event.target.value)) }); }}>
+                      {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1}月</option>)}
+                    </select>
+                  </label>
+                  <span>～{annualPeriodLabel(terms.annual_billing_month ?? new Date().getMonth() + 1, terms.annual_start_offset ?? 1).split('～')[1]}（12か月）</span>
                 </>}
               </div>
             </div>

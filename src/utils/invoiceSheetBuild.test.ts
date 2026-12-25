@@ -368,9 +368,10 @@ test('年払いは請求月に12カ月分を1行、他の月に0円を1行表示
   assert.equal(november.values[15], '0');
   assert.equal(november.values[14], '');
   assert.equal(november.values[20], '2026/11/1～2027/10/31分請求済');
-  assert.deepEqual(november.annualBilling, { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 100000, periodStart: '2026/11/1', periodEnd: '2027/10/31' });
+  assert.deepEqual(november.annualBilling, { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 100000, periodStart: '2026/11/1', periodEnd: '2027/10/31', billedMonth: '2026-10-01' });
   const recognitionStatement = annualRecognitionRows([november], '2026-11-01');
   assert.deepEqual(recognitionStatement.map((row) => [row.subtotal, row.tax]), [[100000, 10000]]);
+  assert.equal(recognitionStatement[0].tenantName, 'テナントA ※2026年10月請求分');
 });
 
 test('年払いの11カ月分は税抜・消費税・税込のすべてを11で割り切れ、最初の1カ月で端数を調整する', () => {

@@ -113,15 +113,16 @@ export function annualPeriodLabel(billingMonth: number, startOffset: number): st
   const absolute = billingMonth - 1 + startOffset;
   const year = Math.floor(absolute / 12);
   const startMonth = ((absolute % 12) + 12) % 12 + 1;
-  const startYear = year === -1 ? '前年' : year === 0 ? '当年' : year === 1 ? '翌年' : `${year > 0 ? '+' : ''}${year}年`;
+  const yearLabel = (value: number) => ({ '-2': '前々年', '-1': '前年', '0': '当年', '1': '翌年', '2': '翌々年' })[String(value)] ?? `${value > 0 ? '+' : ''}${value}年`;
+  const startYear = yearLabel(year);
   const endYearOffset = Math.floor((absolute + 11) / 12);
-  const endYear = endYearOffset === -1 ? '前年' : endYearOffset === 0 ? '当年' : endYearOffset === 1 ? '翌年' : `${endYearOffset > 0 ? '+' : ''}${endYearOffset}年`;
+  const endYear = yearLabel(endYearOffset);
   const endMonth = ((absolute + 11) % 12 + 12) % 12 + 1;
   return `${startYear}${startMonth}月～${endYear}${endMonth}月`;
 }
-export function annualStartOffsets(billingMonth: number): number[] {
-  return Array.from({ length: 25 }, (_, index) => index - 11 - billingMonth);
-}
+export const annualStartYear = (billingMonth: number, offset: number) => Math.floor((billingMonth - 1 + offset) / 12);
+export const annualStartMonth = (billingMonth: number, offset: number) => ((billingMonth - 1 + offset) % 12 + 12) % 12 + 1;
+export const annualStartOffset = (billingMonth: number, year: number, month: number) => year * 12 + month - billingMonth;
 export const termsDueLabel = (terms: Pick<BillingTerms, 'due_month_offset' | 'due_day_of_month' | 'due_holiday_adjustment'>) => `${terms.due_month_offset ? '翌月' : '当月'}${terms.due_day_of_month === 0 ? '末日' : `${terms.due_day_of_month}日`}（土日祝は${terms.due_holiday_adjustment === 'previous' ? '前日' : '翌日'}）`;
 export const termsPeriodLabel = (terms: Pick<BillingTerms, 'period_month_offset' | 'is_annual_billing' | 'annual_billing_month' | 'annual_start_offset'>) => terms.is_annual_billing
   ? `年払い（${terms.annual_billing_month ?? '?'}月請求・${annualPeriodLabel(terms.annual_billing_month ?? 1, terms.annual_start_offset ?? 1)}）`
