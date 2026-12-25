@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent
 import { supabase } from './lib/supabase';
 import type { BillingPeriod } from './TenantBillingControls';
 import {
-  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, sortInvoiceCardsByTenants, taxCategories,
+  applyCurrentBillingDisplayNames, buildInvoiceSheet, csvHeaders, invalidAmountRows, loadSavedInvoiceSheet, numberValue, orderInvoiceCardsByTenants, recalcInvoices, reorderInvoiceCards, saveInvoiceSheet, sortInvoiceCardsByTenants, statementRows, taxCategories,
   type DuePattern, type InvoiceRow, type InvoiceSheet, type SpotInvoice,
 } from './utils/invoiceSheet';
 import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
@@ -20,6 +20,7 @@ import { clearGuaranteeInvoicesIssued } from './utils/guaranteeInvoice';
 import { assertRevenuePostingReleased } from './utils/revenuePostingLock';
 import { adjustedInvoiceIssueDate, checkedInvoiceIssueDate } from './utils/invoiceIssueDate';
 import { manualPeriodOptions, manualPeriodText } from './utils/manualInvoicePeriod';
+import { reconcilePayments, type CarryApproval, type PaymentObligation, type PaymentReceipt } from './utils/paymentReconciliation';
 
 const screenHeaders = csvHeaders.map((header, index) => index === 5 ? '請求金額（税抜）' : index === 6 ? '消費税額' : index === 7 ? '請求金額（税込）' : index === 9 ? '請求書備考' : header);
 // 幅の狭い列は見出しを2行に分けて表示します。
@@ -281,7 +282,7 @@ function MonthlyInvoicePage({ propertyId, propertyName, propertyShortName, perio
           }),
           ...saved.sheet.rows.filter((row) => Boolean(statuses[row.invoiceKey])),
         ] : saved?.sheet.rows ?? built!.sheet.rows;
-        const selectedSourceSheet = built && saved ? retainManualRows({ ...built.sheet, rows: refreshedRows, dueDateByPattern: saved.sheet.dueDateByPattern, periodPatternByRow: saved.sheet.periodPatternByRow, periodRangeByPattern: saved.sheet.periodRangeByPattern, invoiceNote: saved.sheet.invoiceNote, showInvoiceNote: saved.sheet.showInvoiceNote }, saved.sheet) : saved?.sheet ?? built!.sheet;
+        const selectedSourceSheet = built && saved ? retainManualRows({ ...built.sheet, rows: refreshedRows, dueDateByPattern: saved.sheet.dueDateByPattern, periodPatternByRow: { ...saved.sheet.periodPatternByRow, ...built.sheet.periodPatternByRow }, periodRangeByPattern: { ...saved.sheet.periodRangeByPattern, ...built.sheet.periodRangeByPattern }, invoiceNote: saved.sheet.invoiceNote, showInvoiceNote: saved.sheet.showInvoiceNote }, saved.sheet) : saved?.sheet ?? built!.sheet;
         const previousSheet = previousResult.status === 'fulfilled' ? previousResult.value?.sheet ?? null : null;
         const earlierSheets = recurringResult.status === 'fulfilled' ? (recurringResult.value.data ?? []).map((record) => record.sheet as InvoiceSheet) : [];
         // 最新構成へ並べ直す場合も、当月に入力済みの明細備考は対応する項目へ残します。
@@ -301,6 +302,36 @@ function MonthlyInvoicePage({ propertyId, propertyName, propertyShortName, perio
         const codeRank = new Map(codeOrderResult.value.map((item) => [codeIds.get(item.billing_code_id) ?? '', item.sort_order]));
         const currentNames = await applyCurrentBillingDisplayNames(supabase, propertyId, orderedSheet.rows);
         const displayRows = currentNames.map((row, index) => orderedSheet.invoiceStatuses?.[row.invoiceKey] ? orderedSheet.rows[index] : row);
+        const recognitionRows = displayRows.filter((row) => row.annualBilling?.role === 'recognition');
+        if (recognitionRows.length && recurringResult.status === 'fulfilled') {
+          const priorRecords = (recurringResult.value.data ?? []) as Array<{ billing_month: string; sheet: InvoiceSheet }>;
+          const obligations: PaymentObligation[] = [];
+          const annualKeys = new Map<string, string>();
+          for (const record of [...priorRecords].sort((left, right) => left.billing_month.localeCompare(right.billing_month))) {
+            const issuedRows = record.sheet.rows.filter((row) => record.sheet.invoiceStatuses?.[row.invoiceKey]?.state === 'issued');
+            for (const item of statementRows(issuedRows)) obligations.push({ invoiceKey: `${record.billing_month}:${item.key}`, tenantCode: item.code, billingMonth: record.billing_month, amount: item.total });
+            const codes = new Map(issuedRows.filter((row) => row.values[1]).map((row) => [row.invoiceKey, row.values[1]]));
+            for (const row of issuedRows) if (row.annualBilling?.role === 'current_month') annualKeys.set(`${row.tenantId}:${codes.get(row.invoiceKey) ?? ''}`, `${record.billing_month}:${row.invoiceKey}`);
+          }
+          const payments: PaymentReceipt[] = [];
+          for (let offset = 0; ; offset += 1000) {
+            const page = await supabase.from('tenant_payment_journal_entry').select('id,tenant_code,payment_date,amount').eq('asset_id', propertyId).lte('journal_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`).order('payment_date').range(offset, offset + 999);
+            if (page.error) throw page.error;
+            payments.push(...(page.data ?? []).map((entry) => ({ id: entry.id, tenantCode: entry.tenant_code, paymentDate: entry.payment_date, amount: Number(entry.amount) })));
+            if ((page.data ?? []).length < 1000) break;
+          }
+          const carries = await supabase.from('tenant_payment_carry_application').select('tenant_code,billing_month,amount').eq('asset_id', propertyId).lte('billing_month', `${calendarYear}-${String(period.month).padStart(2, '0')}-01`);
+          if (carries.error) throw carries.error;
+          const approvals: CarryApproval[] = (carries.data ?? []).map((entry) => ({ tenantCode: entry.tenant_code, billingMonth: entry.billing_month, amount: Number(entry.amount) }));
+          const balanceByKey = new Map(reconcilePayments(obligations, payments, approvals).balances.map((balance) => [balance.invoiceKey, balance]));
+          const invoiceCodes = new Map(displayRows.filter((row) => row.values[1]).map((row) => [row.invoiceKey, row.values[1]]));
+          for (const row of recognitionRows) {
+            if (orderedSheet.invoiceStatuses?.[row.invoiceKey]?.state === 'issued') continue;
+            const prior = balanceByKey.get(annualKeys.get(`${row.tenantId}:${invoiceCodes.get(row.invoiceKey) ?? ''}`) ?? '');
+            const paid = prior && prior.received > 0 && prior.unpaid === 0;
+            row.values = row.values.map((value, index) => index === 20 ? value.replace(/\u5206(?:\u8acb\u6c42\u6e08|\u5165\u91d1\u6e08)$/, paid ? '\u5206\u5165\u91d1\u6e08' : '\u5206\u8acb\u6c42\u6e08') : value);
+          }
+        }
         if (cancelled) return;
         const finalSheet = { ...orderedSheet, rows: (hasIssuedInvoices ? sortInvoiceCardsByTenants(displayRows, tenantIds, codeRank) : orderInvoiceCardsByTenants(displayRows, tenantIds, codeRank)).map((row) => {
           if (!row.id.includes(':manual:') || row.sourceSpotId) return row;

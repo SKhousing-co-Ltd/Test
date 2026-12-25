@@ -809,16 +809,21 @@ export type ConfirmedAmount = {
   usage: number; usageUnit: string; unitPrice: number | null; amount: number;
   showUnitPriceOnInvoice: boolean; showUsageOnInvoice: boolean;
   serviceMonth: string | null; lineSequence: number;
+  periodStart: string | null; periodEnd: string | null;
   invoiceTagId: string | null; invoiceTagName: string | null;
 };
 
 export async function loadConfirmedAmounts(client: SupabaseClient, assetId: string, year: number, month: number): Promise<ConfirmedAmount[]> {
-  const { data, error } = await client.from('meter_reading_confirmed_amount')
-    .select('meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence, invoice_tag_id, invoice_tag_name')
+  const columns = 'meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence, invoice_tag_id, invoice_tag_name';
+  const query = (select: string) => client.from('meter_reading_confirmed_amount').select(select)
     .eq('asset_id', assetId).eq('billing_month', monthStart(year, month))
     .order('tenant_name').order('row_no').order('line_sequence').order('service_month');
+  let { data, error } = await query(`${columns}, period_start, period_end`);
+  if (error && /(?:period_start|period_end).*(?:does not exist|schema cache|not find)|(?:does not exist|schema cache|not find).*(?:period_start|period_end)/i.test(error.message)) {
+    ({ data, error } = await query(columns));
+  }
   if (error) throw new Error(`確定した金額を読み込めませんでした: ${error.message}`);
-  return (data ?? []).map((row) => ({
+  return ((data ?? []) as Record<string, any>[]).map((row) => ({
     meterReadingContractId: row.meter_reading_contract_id,
     settlementUnitId: row.settlement_lease_contract_unit_id,
     tenantId: row.tenant_id, tenantName: row.tenant_name, rowNo: row.row_no, invoiceNo: row.invoice_number, category: row.category,
@@ -827,6 +832,7 @@ export async function loadConfirmedAmounts(client: SupabaseClient, assetId: stri
     showUnitPriceOnInvoice: row.show_unit_price_on_invoice !== false,
     showUsageOnInvoice: row.show_usage_on_invoice !== false,
     serviceMonth: row.service_month ?? null,
+    periodStart: row.period_start ?? null, periodEnd: row.period_end ?? null,
     lineSequence: Number(row.line_sequence ?? 1),
     invoiceTagId: row.invoice_tag_id ?? null,
     invoiceTagName: row.invoice_tag_name ?? null,
@@ -839,10 +845,15 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
   const billingMonth = monthStart(year, month);
   const previous = previousMonthOf(year, month);
   const previousMonth = monthStart(previous.year, previous.month);
+  const twoMonthsBack = previousMonthOf(previous.year, previous.month);
+  const comparisonMonth = monthStart(twoMonthsBack.year, twoMonthsBack.month);
+  const frequencyResult = await client.from('asset_utility_price_setting').select('category,billing_frequency').eq('asset_id', assetId);
+  if (frequencyResult.error) throw new Error(`請求頻度を読み込めませんでした: ${frequencyResult.error.message}`);
+  const comparisonByCategory = Object.fromEntries(categoryIds.map((category) => [category, ['odd', 'even'].includes(frequencyResult.data?.find((row) => row.category === category)?.billing_frequency ?? '') ? comparisonMonth : previousMonth])) as Record<CategoryId, string>;
   const monthResult = await client.from('meter_reading_month')
     .select('billing_month, meter_date, meter_date_electric, meter_date_water, meter_date_gas, status')
     .eq('asset_id', assetId)
-    .in('billing_month', [billingMonth, previousMonth]);
+    .in('billing_month', [billingMonth, previousMonth, comparisonMonth]);
   if (monthResult.error) throw new Error(`検針月を読み込めませんでした: ${monthResult.error.message}`);
   const monthRows = (monthResult.data ?? []) as Array<{ billing_month: string; meter_date: string | null; meter_date_electric: string | null; meter_date_water: string | null; meter_date_gas: string | null; status: 'draft' | 'confirmed' }>;
   const currentMonth = monthRows.find((row) => row.billing_month === billingMonth);
@@ -853,7 +864,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
   }
   const meterDates = Object.fromEntries(categoryIds.map((category) => [category, {
     current: currentMonth?.[`meter_date_${category}`] ?? currentMonth?.meter_date ?? '',
-    previous: previousMonthRow?.[`meter_date_${category}`] ?? previousMonthRow?.meter_date ?? '',
+    previous: monthRows.find((row) => row.billing_month === comparisonByCategory[category])?.[`meter_date_${category}`] ?? monthRows.find((row) => row.billing_month === comparisonByCategory[category])?.meter_date ?? '',
   }])) as Record<CategoryId, { current: string; previous: string }>;
   // 入力中の検針値は請求書へ渡さない。確定明細だけが連携対象。
   if (currentMonth?.status !== 'confirmed') {
@@ -866,10 +877,10 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, contractBillingResult, categoryResult] = await Promise.all([
       loadConfirmedAmounts(client, assetId, year, month),
       client.from('asset_meter_sub_item')
-        .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
+        .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, asset_meter_date_setting_id, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
         .eq('asset_id', assetId),
       client.from('asset_meter_surcharge')
-        .select('asset_meter_surcharge_id, category, billing_period_pattern_id')
+        .select('asset_meter_surcharge_id, category, billing_period_pattern_id, asset_meter_date_setting_id')
         .eq('asset_id', assetId),
       client.from('lease_contract_unit_meter_term').select('lease_contract_unit_id, asset_meter_sub_item_id, show_unit_price_on_invoice, show_usage_on_invoice'),
       client.from('lease_contract_billing_unit_meter_term').select('lease_contract_billing_unit_id, asset_meter_sub_item_id, show_unit_price_on_invoice, show_usage_on_invoice'),
@@ -884,6 +895,9 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     const separateByCategory = new Map((categoryResult.data ?? []).map((row) => [row.category, row.separate_invoice_lines]));
     if (subItemResult.error) throw new Error(`検針項目を読み込めませんでした: ${subItemResult.error.message}`);
     if (surchargeResult.error) throw new Error(`増額分設定を読み込めませんでした: ${surchargeResult.error.message}`);
+    const customDatesResult = await client.from('meter_reading_month_date').select('billing_month,asset_meter_date_setting_id,meter_date').eq('asset_id', assetId).in('billing_month', [billingMonth, previousMonth, comparisonMonth]);
+    if (customDatesResult.error) throw new Error(`検針日の設定を読み込めませんでした: ${customDatesResult.error.message}`);
+    const customDates = new Map((customDatesResult.data ?? []).map((row) => [`${row.asset_meter_date_setting_id}:${row.billing_month}`, row.meter_date ?? '']));
     if (contractBillingResult.error) throw new Error(`テナントごとの請求有無を読み込めませんでした: ${contractBillingResult.error.message}`);
     for (const result of [contractTermResult, billingTermResult, contractUnitResult, billingUnitResult]) if (result.error) throw new Error(`契約ごとの請求書表示設定を読み込めませんでした: ${result.error.message}`);
     const contractTerms = new Map<string, { show_unit_price_on_invoice: boolean; show_usage_on_invoice: boolean }>();
@@ -948,6 +962,10 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
         unitPrice: row.sourceKind === 'surcharge' || !showUnitPriceOnInvoice ? null : row.unitPrice,
         amount: row.amount,
         periodPatternId: subItem?.billing_period_pattern_id ?? surcharge?.billing_period_pattern_id ?? '',
+        periodStart: row.periodStart, periodEnd: row.periodEnd,
+        periodMeterDates: (subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id)
+          ? { current: customDates.get(`${subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id}:${billingMonth}`) ?? '', previous: customDates.get(`${subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id}:${comparisonByCategory[row.category]}`) ?? '' }
+          : undefined,
         isMeterCalculated: row.sourceKind === 'subItem' && subItem?.sub_item_kind === 'custom' && !subItem.is_monthly_fixed,
       };
     });

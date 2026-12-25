@@ -3,7 +3,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { computeMonth, contractItemBillable, loadMeterInvoiceData, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
+import { computeMonth, contractItemBillable, loadConfirmedAmounts, loadMeterInvoiceData, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
+
+test('対象期間列が未適用でも確定明細を読み込める', async () => {
+  const selections: string[] = [];
+  const client = { from: () => ({ select: (columns: string) => {
+    selections.push(columns);
+    const query = { eq: () => query, order: () => query, then: (resolve: (value: unknown) => void) => resolve(columns.includes('period_start')
+      ? { data: null, error: { message: 'column meter_reading_confirmed_amount.period_start does not exist' } }
+      : { data: [], error: null }) };
+    return query;
+  } }) } as unknown as SupabaseClient;
+  assert.deepEqual(await loadConfirmedAmounts(client, 'asset', 2026, 12), []);
+  assert.equal(selections.length, 2);
+});
 import { floorLabel, subItemDefaults, type ContractRow, type RoundingMode, type SubItem, type SumMode } from './meterReading.ts';
 import { addDays, type AssetMeter, type Occupancy } from './meterAllocation.ts';
 
@@ -87,10 +100,10 @@ test('未確定の検針月は請求書へ明細を連携しない', async () =>
   const draftClient = {
     from: (table: string) => {
       queried.push(table);
-      assert.equal(table, 'meter_reading_month');
+      assert.ok(['asset_utility_price_setting', 'meter_reading_month'].includes(table));
       const query = {
         select: () => query,
-        eq: () => query,
+        eq: () => table === 'asset_utility_price_setting' ? Promise.resolve({ data: [], error: null }) : query,
         in: () => Promise.resolve({ data: [{ billing_month: '2026-12-01', meter_date: '2026-11-15', status: 'draft' }], error: null }),
       };
       return query;
@@ -99,7 +112,7 @@ test('未確定の検針月は請求書へ明細を連携しない', async () =>
   const result = await loadMeterInvoiceData(draftClient, 'A1', 2026, 12);
   assert.equal(result.status, 'draft');
   assert.deepEqual(result.lines, []);
-  assert.deepEqual(queried, ['meter_reading_month']);
+  assert.deepEqual(queried, ['asset_utility_price_setting', 'meter_reading_month']);
 });
 
 test('契約区画へ移行前の基本料フラグは請求中として表示する', () => {

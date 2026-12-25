@@ -26,3 +26,17 @@ test('未入金があれば次月入金を古い請求へ先に充当する', ()
   ], [{ id: 'p', tenantCode: '1103', paymentDate: '2026-11-10', amount: 130 }], []);
   assert.deepEqual(result.balances.map((row) => row.unpaid), [0, 70]);
 });
+
+test('annual partial payment fills the one-month row before the eleven-month row', () => {
+  const obligations = [
+    { invoiceKey: 'regular', tenantCode: '1001', billingMonth: '2026-10-01', amount: 110 },
+    { invoiceKey: 'advance', tenantCode: '1001', billingMonth: '2026-10-01', amount: 1210 },
+  ];
+  const partial = reconcilePayments(obligations, [{ id: 'p1', tenantCode: '1001', paymentDate: '2026-10-25', amount: 150 }], []);
+  assert.deepEqual(partial.balances.map((balance) => [balance.received, balance.unpaid]), [[110, 0], [40, 1170]]);
+  const paid = reconcilePayments(obligations, [
+    { id: 'p1', tenantCode: '1001', paymentDate: '2026-10-25', amount: 150 },
+    { id: 'p2', tenantCode: '1001', paymentDate: '2026-11-05', amount: 1170 },
+  ], []);
+  assert.equal(paid.balances[1].paidAt, '2026-11-05');
+});

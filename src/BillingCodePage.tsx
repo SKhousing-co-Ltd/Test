@@ -197,7 +197,7 @@ export function BillingCodePage({
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (codes.length === 0) setLoading(true);
     setError("");
     const [codeResult, unitResult, assetResult, settingResult, typeResult, contractAllocationResult, tenantResult] =
       await Promise.all([

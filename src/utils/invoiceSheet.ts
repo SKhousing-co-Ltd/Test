@@ -229,6 +229,7 @@ const fixedItems: Array<{ name: string; field: keyof Pick<RentRollSource, 'month
 ];
 // 駐輪場・看板の区画はレントロール上「その他」に入るため、請求書では契約種別に合う名称へ分けます。
 const lineItemName = (source: RentRollSource, item: (typeof fixedItems)[number]) => {
+  if (['monthly_rent_amount', 'monthly_common_charge_amount'].includes(item.field) && ['warehouse', 'storage'].includes(source.unit_type ?? '')) return '倉庫料';
   if (item.field === 'monthly_parking_amount' && source.unit_type === 'bicycle_parking') return '駐輪場利用料';
   if (item.field !== 'other_monthly_amount') return item.name;
   if (source.unit_type === 'bicycle_parking') return '駐輪場利用料';
@@ -239,6 +240,7 @@ const lineItemName = (source: RentRollSource, item: (typeof fixedItems)[number])
 // 駐車場・駐輪場は区画ごとの契約なので、数量に台数、単位に「台」を出します。
 const countedItems = new Set(['駐車料', '駐輪場利用料']);
 export function billingFloorForTenant(units: Array<{ floorLabel: string | null; unitType: string | null }>): string {
+  if (units.length > 0 && units.every((unit) => ['warehouse', 'storage'].includes(unit.unitType ?? ''))) return '倉庫';
   const rooms = units.filter((unit) => ['office', 'residential', 'warehouse'].includes(unit.unitType ?? ''));
   const labels = (rooms.length ? rooms : units).map((unit) => rooms.length
     ? (unit.floorLabel ?? '').replace(/[FＦ]$/i, '')
@@ -455,12 +457,12 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
   if (advanceResult?.error) throw new Error(`前倒し対象期間を読み込めませんでした: ${advanceResult.error.message}`);
   const advanceEndByTenant = new Map((advanceResult?.data ?? []).map((row) => [row.tenant_id, row.termination_date]));
   const periodRangeByPattern = Object.fromEntries(periodPatterns.map((pattern) => [pattern.billing_period_pattern_id, periodRange(calendarYear, month, pattern)]));
-  const meterPeriodPatternId = (patternId: string, category: 'electric' | 'water' | 'gas') => {
+  const meterPeriodPatternId = (patternId: string, category: 'electric' | 'water' | 'gas', sourceId = '', customDates?: { current: string; previous: string }) => {
     const pattern = periodPatterns.find((row) => row.billing_period_pattern_id === patternId);
     if (!pattern || (pattern.start_day_type !== 'meter' && pattern.end_day_type !== 'meter')) return patternId;
-    const id = `${patternId}:meter:${category}`;
+    const id = `${patternId}:meter:${category}${customDates ? `:${sourceId}` : ''}`;
     if (!periodPatterns.some((row) => row.billing_period_pattern_id === id)) periodPatterns.push({ ...pattern, billing_period_pattern_id: id, pattern_name: `${pattern.pattern_name}（${category === 'electric' ? '電気' : category === 'water' ? '水道' : 'ガス'}）` });
-    periodRangeByPattern[id] = periodRange(calendarYear, month, pattern, meterData?.meterDates[category]);
+    periodRangeByPattern[id] = periodRange(calendarYear, month, pattern, customDates ?? meterData?.meterDates[category]);
     return id;
   };
   const contractUnits = (unitResult.data ?? []) as unknown as ContractUnit[]; const contractByUnit = new Map(contractUnits.map((unit) => [unit.lease_contract_unit_id, unit.lease_contract_id])); const unitIdBySource = new Map(contractUnits.map((unit) => [`${unit.lease_contract_id}:${firstOf(unit.unit)?.unit_code ?? ''}`, unit.lease_contract_unit_id])); const unitLabelById = new Map(contractUnits.map((unit) => [unit.lease_contract_unit_id, firstOf(unit.unit)?.unit_name || firstOf(unit.unit)?.unit_code || '区画名なし'])); const leaseContractUnitIdsByPhysicalUnit = new Map<string, string[]>(); for (const contractUnit of contractUnits) { const physicalUnitId = firstOf(contractUnit.unit)?.unit_id; if (physicalUnitId) leaseContractUnitIdsByPhysicalUnit.set(physicalUnitId, [...(leaseContractUnitIdsByPhysicalUnit.get(physicalUnitId) ?? []), contractUnit.lease_contract_unit_id]); } const billingUnitsByUnit = new Map<string, string[]>(); for (const member of (billingUnitMemberResult.data ?? []) as BillingUnitMember[]) billingUnitsByUnit.set(member.lease_contract_unit_id, [...(billingUnitsByUnit.get(member.lease_contract_unit_id) ?? []), member.lease_contract_billing_unit_id]); const codeByContract = new Map<string, BillingCode>(); for (const allocation of (allocationResult.data ?? []) as ContractAllocation[]) { const contractId = contractByUnit.get(allocation.lease_contract_unit_id); const code = codeById.get(allocation.billing_code_id); if (contractId && code) codeByContract.set(contractId, code); }
@@ -478,7 +480,16 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
     for (const unit of units) meterSplitByTenantUnit.set(`${contract.tenant_id}:${unit.unit_id}`, metadata);
   }
   const meterPeriodForTenant = (line: MeterInvoiceLine) => {
-    const baseId = meterPeriodPatternId(line.periodPatternId, line.category);
+    if (line.periodStart && line.periodEnd) {
+      const id = `kanameter-period:${line.sourceId ?? line.category}:${line.periodStart}:${line.periodEnd}`;
+      if (!periodRangeByPattern[id]) {
+        const sourcePattern = periodPatterns.find((row) => row.billing_period_pattern_id === line.periodPatternId);
+        periodPatterns.push({ ...(sourcePattern ?? { start_month_offset: 0, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: 0, end_day_type: 'last', end_meter_day_offset: 0 }), billing_period_pattern_id: id, pattern_name: 'KANAMETER確定対象期間' });
+        periodRangeByPattern[id] = { start: line.periodStart, end: line.periodEnd };
+      }
+      return id;
+    }
+    const baseId = meterPeriodPatternId(line.periodPatternId, line.category, line.sourceId ?? '', line.periodMeterDates);
     const base = periodRangeByPattern[baseId];
     if (!base) return baseId;
     const isoDate = (date: string) => date.includes('/') ? date.split('/').map((part, index) => index ? part.padStart(2, '0') : part).join('-') : date;
@@ -660,7 +671,17 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       const fixedPeriod = fixedPeriodIdOf(terms, invoice.linePeriods.get(key));
       const common = { chargeType: name, quantity: count ? String(count) : '', unit: count ? '台' : '', unitPrice: '', note: invoice.lineNotes.get(key) ?? '' };
       if (!terms.is_annual_billing) return [{ id: key, name, ...common, amount: fixedPeriod ? amount : 0, periodPatternId: fixedPeriod?.id ?? '', blankPeriod: !fixedPeriod, annualBilling: undefined }];
-      if (!fixedPeriod) return [{ id: `${key}:annual-recognition`, name: `${name} ※年払い`, ...common, amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount } }];
+      const annualNote = (start: string, end: string, suffix: string) => {
+        const date = (value: string) => value.split(/[-/]/).map(Number).join('/');
+        return `${date(start)}～${date(end)}分${suffix}`;
+      };
+      if (!fixedPeriod) {
+        const billedMonth = terms.annual_billing_month ?? month;
+        const billedYear = calendarYear - Number(month < billedMonth);
+        const startOffset = terms.annual_start_offset ?? 1;
+        const annualRange = periodRange(billedYear, billedMonth, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
+        return [{ id: `${key}:annual-recognition`, name, ...common, unitPrice: '', note: annualNote(annualRange.start, annualRange.end, '請求済'), amount: 0, periodPatternId: '', blankPeriod: true, annualBilling: { role: 'recognition' as const, monthlyNetAmount: amount, accountingNetAmount: amount } }];
+      }
 
       const startOffset = terms.annual_start_offset ?? 1;
       const currentId = `terms-period:${startOffset}:${startOffset}`;
@@ -674,10 +695,9 @@ export async function buildInvoiceSheet(client: SupabaseClient, propertyId: stri
       };
       ensureAnnualPattern(currentId, '年払い（請求月計上分）', startOffset, startOffset);
       ensureAnnualPattern(prepaidId, '年払い（前受金11カ月分）', startOffset + 1, startOffset + 11);
-      return [
-        { id: `${key}:annual-current`, name, ...common, amount, periodPatternId: currentId, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount } },
-        { id: `${key}:annual-prepaid`, name: `${name} ※年払い`, ...common, amount: amount * 11, periodPatternId: prepaidId, blankPeriod: false, annualBilling: { role: 'prepaid' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 11 } },
-      ];
+      const range = periodRangeByPattern[`terms-period:${startOffset}:${startOffset + 11}`] ?? periodRange(calendarYear, month, { start_month_offset: startOffset, start_day_type: 'first', start_meter_day_offset: 0, end_month_offset: startOffset + 11, end_day_type: 'last', end_meter_day_offset: 0 });
+      ensureAnnualPattern(`terms-period:${startOffset}:${startOffset + 11}`, '年払い・12カ月分', startOffset, startOffset + 11);
+      return [{ id: `${key}:annual-charge`, name, ...common, unitPrice: yen.format(amount), note: annualNote(range.start, range.end, '（年払い）'), amount: amount * 12, periodPatternId: `terms-period:${startOffset}:${startOffset + 11}`, blankPeriod: false, annualBilling: { role: 'current_month' as const, monthlyNetAmount: amount, accountingNetAmount: amount * 12 } }];
     });
     const annualNet = fixedLineSpecs.filter((line) => line.annualBilling?.role !== 'recognition' && line.annualBilling).reduce((sum, line) => sum + line.amount, 0);
     if (annualNet > 0) annualBillingAllocations.push({ invoiceKey, ...splitAnnualBillingTotals(annualNet) });
@@ -799,6 +819,7 @@ export async function saveInvoiceSheet(client: SupabaseClient, propertyId: strin
 export type StatementRow = {
   key: string; tenantId: string; code: string; floor: string; tenantName: string;
   amounts: Record<string, number>; counts: Record<string, number>; subtotal: number; tax: number; total: number; dueDate: string;
+  annualRole?: 'advance' | 'regular'; annualInvoiceKey?: string; annualBilled?: boolean;
 };
 export function statementRows(rows: InvoiceRow[]): StatementRow[] {
   const result = new Map<string, StatementRow>();
@@ -816,6 +837,25 @@ export function statementRows(rows: InvoiceRow[]): StatementRow[] {
     if (/駐車|駐輪/.test(chargeType)) statement.counts[chargeType] = (statement.counts[chargeType] ?? 0) + numberValue(row.values[12]);
   }
   return [...result.values()];
+}
+
+export function annualStatementRows(rows: InvoiceRow[]): StatementRow[] {
+  const base = statementRows(rows);
+  return base.flatMap((statement) => {
+    const lines = rows.filter((row) => row.invoiceKey === statement.key && row.annualBilling);
+    if (!lines.length) return [statement];
+    const billed = lines.some((row) => row.annualBilling?.role !== 'recognition');
+    const monthly = lines.reduce((sum, row) => sum + (row.annualBilling?.monthlyNetAmount ?? 0), 0);
+    const split = splitAnnualBillingTotals(monthly * 12);
+    const advanceNet = billed ? split.prepaid.net : monthly;
+    const advanceTax = billed ? split.prepaid.tax : split.monthlyRecognition.tax;
+    const annualTypes = new Set(lines.map((row) => row.chargeType));
+    const advanceAmounts = Object.fromEntries([...annualTypes].map((type) => [type, lines.filter((line) => line.chargeType === type).reduce((sum, line) => sum + (line.annualBilling?.monthlyNetAmount ?? 0) * (billed ? 11 : 1), 0)]));
+    const advance: StatementRow = { ...statement, key: `${statement.key}:annual`, tenantName: `${statement.tenantName} ※年払い`, amounts: advanceAmounts, counts: {}, subtotal: advanceNet, tax: advanceTax, total: advanceNet + advanceTax, annualRole: 'advance', annualInvoiceKey: statement.key, annualBilled: billed };
+    const regular: StatementRow = { ...statement, amounts: { ...statement.amounts }, counts: { ...statement.counts }, subtotal: statement.subtotal - (billed ? advanceNet : 0), tax: statement.tax - (billed ? advanceTax : 0), total: statement.total - (billed ? advanceNet + advanceTax : 0), annualRole: 'regular', annualInvoiceKey: statement.key, annualBilled: billed };
+    for (const [type, amount] of Object.entries(advanceAmounts)) regular.amounts[type] = (regular.amounts[type] ?? 0) - (billed ? amount : 0);
+    return [advance, regular];
+  });
 }
 
 export type StatementBillingCode = { billing_code_id: string; tenant_id: string | null; issue_code: string; recipient_name: string; invoice_display_name: string | null; tenant?: { tenant_name: string } | { tenant_name: string }[] | null };

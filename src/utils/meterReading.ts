@@ -417,6 +417,8 @@ export type MeterInvoiceLine = {
   settlementUnitId?: string | null;
   tenantId: string; tenantName: string; invoiceNo: number; category: CategoryId; lineItemId: string | null; sourceId?: string; separateInvoiceLine?: boolean; invoiceTagId?: string | null; invoiceTagName?: string | null; sourceName: string;
   usage: number | null; unit: string; unitPrice: number | null; amount: number; periodPatternId: string;
+  periodMeterDates?: { current: string; previous: string };
+  periodStart?: string | null; periodEnd?: string | null;
   // 単価は、同じ請求明細にまとめる全行が検針計算で、かつ同一単価の場合だけ表示します。
   isMeterCalculated: boolean;
 };

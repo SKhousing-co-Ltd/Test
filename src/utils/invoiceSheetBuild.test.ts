@@ -2,7 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { aggregateMeterLines, alignCrossBillingRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
+import { aggregateMeterLines, alignCrossBillingRows, annualStatementRows, applyCurrentBillingDisplayNames, billingFloorForTenant, buildInvoiceSheet, invoiceNumberForUnitAssignments, leaseContractUnitIdsForPhysicalUnits, mergeMissingZeroSurchargeRows, orderInvoiceCardsByTenants, reorderInvoiceCards, resolveCrossAssetRows, splitAnnualBillingTotals, statementRows, type InvoiceRow, type InvoiceSheet, type MeterLine } from './invoiceSheet.ts';
+
+test('storage rent is billed as warehouse fee and a storage-only tenant has warehouse floor', async () => {
+  const storage = { ...source('c1', 'A', 10000), unit_type: 'storage', monthly_common_charge_amount: 3000 };
+  const { sheet } = await buildInvoiceSheet(fakeClient({ billing_code: [code('A', '1001')], lease_contract: [terms('c1')] }, [storage]), 'p', 'property', 2026, 10);
+  assert.equal(sheet.rows[0].values[11], '倉庫料');
+  assert.equal(sheet.rows[0].values[15], '13,000');
+  assert.equal(sheet.rows[0].floor, '倉庫');
+  assert.equal(billingFloorForTenant([{ floorLabel: '1F', unitType: 'office' }, { floorLabel: 'B1F', unitType: 'storage' }]), '1');
+});
 
 const meterLine = (patch: Partial<MeterLine> = {}): MeterLine => ({ lineItemId: 'electricity', name: '電気代', chargeType: '電気代', invoiceNo: 1, usage: 0, unit: 'kWh', unitPrice: 30, amount: 0, periodPatternId: 'monthly', note: '', isMeterCalculated: true, ...patch });
 
@@ -335,17 +344,18 @@ test('明細項目で独立させた請求書を優先し、その他の明細�
   ]);
 });
 
-test('年払い（10月請求・翌月～1年分）：10月は通常1カ月と年払い11カ月に分け、他の月は年払い0円行を出す', async () => {
+test('年払いは請求月に12カ月分を1行、他の月に0円を1行表示する', async () => {
   const tables = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: 1 })] };
   const octoberSheet = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 10)).sheet;
-  assert.equal(octoberSheet.rows.length, 2);
-  assert.equal(octoberSheet.rows[0].values[10], '2026/11/1～2026/11/30分');
+  assert.equal(octoberSheet.rows.length, 1);
+  assert.equal(octoberSheet.rows[0].values[10], '2026/11/1～2027/10/31分');
   assert.equal(octoberSheet.rows[0].values[11], '賃料');
-  assert.equal(octoberSheet.rows[0].values[15], '100,000');
-  assert.equal(octoberSheet.rows[1].values[10], '2026/12/1～2027/10/31分');
-  assert.equal(octoberSheet.rows[1].values[11], '賃料 ※年払い');
-  assert.equal(octoberSheet.rows[1].values[15], '1,100,000');
+  assert.equal(octoberSheet.rows[0].values[14], '100,000');
+  assert.equal(octoberSheet.rows[0].values[15], '1,200,000');
+  assert.equal(octoberSheet.rows[0].values[20], '2026/11/1～2027/10/31分（年払い）');
   assert.equal(octoberSheet.rows[0].values[5], '1,200,000');
+  const billedStatement = annualStatementRows(octoberSheet.rows);
+  assert.deepEqual(billedStatement.map((row) => [row.annualRole, row.subtotal, row.tax]), [['advance', 1100000, 110000], ['regular', 100000, 10000]]);
   assert.deepEqual(octoberSheet.annualBillingAllocations?.[0], {
     invoiceKey: octoberSheet.rows[0].invoiceKey,
     currentMonth: { net: 100000, tax: 10000, total: 110000 },
@@ -354,9 +364,13 @@ test('年払い（10月請求・翌月～1年分）：10月は通常1カ月と�
   });
   const november = (await buildInvoiceSheet(fakeClient(tables, [source('c1', 'A', 100000)]), 'p', '物件', 2026, 11)).sheet.rows[0];
   assert.equal(november.values[10], '');
-  assert.equal(november.values[11], '賃料 ※年払い');
+  assert.equal(november.values[11], '賃料');
   assert.equal(november.values[15], '0');
+  assert.equal(november.values[14], '');
+  assert.equal(november.values[20], '2026/11/1～2027/10/31分請求済');
   assert.deepEqual(november.annualBilling, { role: 'recognition', monthlyNetAmount: 100000, accountingNetAmount: 100000 });
+  const recognitionStatement = annualStatementRows([november]);
+  assert.deepEqual(recognitionStatement.map((row) => [row.annualRole, row.subtotal, row.tax]), [['advance', 100000, 10000], ['regular', 0, 0]]);
 });
 
 test('年払いの11カ月分は税抜・消費税・税込のすべてを11で割り切れ、最初の1カ月で端数を調整する', () => {
@@ -372,8 +386,7 @@ test('年払いの11カ月分は税抜・消費税・税込のすべてを11で�
 test('翌々月～1年分・前月分・翌月の入金期日', async () => {
   const annual = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { is_annual_billing: true, annual_billing_month: 10, annual_start_offset: 2 })] };
   const annualRows = (await buildInvoiceSheet(fakeClient(annual, [source('c1', 'A', 1)]), 'p', '物件', 2026, 10)).sheet.rows;
-  assert.equal(annualRows[0].values[10], '2026/12/1～2026/12/31分');
-  assert.equal(annualRows[1].values[10], '2027/1/1～2027/11/30分');
+  assert.equal(annualRows[0].values[10], '2026/12/1～2027/11/30分');
   const previous = { billing_code: [code('A', '1001')], lease_contract: [terms('c1', { period_month_offset: -1, due_month_offset: 1, due_day_of_month: 5, due_holiday_adjustment: 'next' })] };
   const row = (await buildInvoiceSheet(fakeClient(previous, [source('c1', 'A', 1)]), 'p', '物件', 2026, 10)).sheet.rows[0];
   assert.equal(row.values[10], '2026/9/1～2026/9/30分');

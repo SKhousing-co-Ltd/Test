@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { supabase } from './lib/supabase';
-import { alignCrossBillingRows, alignStatementTenantFloors, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementChargeRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
+import { alignCrossBillingRows, alignStatementTenantFloors, annualStatementRows, applyCurrentBillingDisplayNames, buildInvoiceSheet, includeUnbilledCodes, loadSavedInvoiceSheet, resolveCrossAssetRows, statementChargeRows, statementRows, type InvoiceSheet, type StatementBillingCode, type StatementRow } from './utils/invoiceSheet';
 import { mergeRecurringInvoiceRows } from './utils/recurringInvoiceRows';
 import type { BillingPeriod } from './TenantBillingControls';
-import { loadSavedBillingCodeOrder, loadSavedTenantOrder, moveBefore, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
+import { loadSavedBillingCodeOrder, loadSavedTenantOrder, saveBillingCodeOrder, saveTenantOrder } from './utils/tenantOrder';
 import { monthStart, spotInvoicesForMonth } from './utils/spotInvoices';
 import { RevenuePostingPanel } from './RevenuePostingPanel';
 import { PaymentReconciliationPanel, type SupplementalPayment } from './PaymentReconciliationPanel';
@@ -24,7 +24,7 @@ const amount = (value: number) => <span className={value < 0 ? 'statement-negati
 const combineTenantInvoices = (items: StatementRow[]): StatementRow[] => {
   const groups = new Map<string, StatementRow>();
   for (const row of items) {
-    const key = `${row.tenantId || row.key}:${row.code}`;
+    const key = `${row.tenantId || row.key}:${row.code}:${row.annualRole ?? ''}`;
     const previous = groups.get(key);
     if (!previous) { groups.set(key, { ...row, amounts: { ...row.amounts }, counts: { ...row.counts } }); continue; }
     for (const [type, value] of Object.entries(row.amounts)) previous.amounts[type] = (previous.amounts[type] ?? 0) + value;
@@ -132,7 +132,7 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
         const physicalTotal = statementRows(physicalRows).reduce((sum, row) => sum + row.total, 0);
         const issuedTotal = statementRows(displayRows.filter((row) => !row.billedByAssetId)).reduce((sum, row) => sum + row.total, 0);
         setCrossBillingAdjustment(issuedTotal - physicalTotal);
-        setRows(alignStatementTenantFloors(includeUnbilledCodes(statementRows(statementChargeRows(physicalRows, knownChargeTypes)), billingCodes)).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(codeIds[left.code]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(codeIds[right.code]) ?? Number.MAX_SAFE_INTEGER)));
+        setRows(alignStatementTenantFloors(includeUnbilledCodes(annualStatementRows(statementChargeRows(physicalRows, knownChargeTypes)), billingCodes)).sort((left, right) => (tenantRank.get(left.tenantId) ?? Number.MAX_SAFE_INTEGER) - (tenantRank.get(right.tenantId) ?? Number.MAX_SAFE_INTEGER) || (codeRank.get(codeIds[left.code]) ?? Number.MAX_SAFE_INTEGER) - (codeRank.get(codeIds[right.code]) ?? Number.MAX_SAFE_INTEGER)));
         const matchingSpots = spotInvoicesForMonth((spotResult.data ?? []).map((record) => record.sheet as InvoiceSheet), monthStart(calendarYear, period.month))
           .map((spot) => ({ ...spot, rows: spot.rows.map(normalizeChargeType) }));
         setSpotRows(statementRows(statementChargeRows(matchingSpots.filter((spot) => spot.state !== 'draft').flatMap((spot) => spot.rows), knownChargeTypes)));
@@ -204,9 +204,21 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   };
   const drop = async (event: DragEvent<HTMLTableRowElement>) => {
     event.preventDefault();
-    if (dragIndex !== null && dragIndex >= rows.length || dropBefore !== null && dropBefore > rows.length) { endDrag(); return; }
-    if (dragIndex === null || dropBefore === null || dropBefore === dragIndex || dropBefore === dragIndex + 1 || !supabase) { endDrag(); return; }
-    const next = moveBefore(rows, dragIndex, dropBefore);
+    if (dragIndex === null || dropBefore === null || !supabase || dragIndex >= visibleRows.length || dropBefore > visibleRows.length) { endDrag(); return; }
+    const source = visibleRows[dragIndex];
+    const groupKey = source.annualInvoiceKey;
+    const grouped = groupKey ? visibleRows.filter((row) => row.annualInvoiceKey === groupKey) : [source];
+    const remaining = visibleRows.filter((row) => !grouped.includes(row));
+    const target = visibleRows[dropBefore];
+    const targetGroup = target?.annualInvoiceKey;
+    const targetFirst = targetGroup ? visibleRows.find((row) => row.annualInvoiceKey === targetGroup) : target;
+    const insertAt = targetFirst ? remaining.indexOf(targetFirst) : remaining.length;
+    if (insertAt < 0) { endDrag(); return; }
+    const movedVisible = [...remaining.slice(0, insertAt), ...grouped, ...remaining.slice(insertAt)];
+    if (movedVisible.every((row, index) => row === visibleRows[index])) { endDrag(); return; }
+    const next = kind === 'invoice' && !showByInvoice
+      ? movedVisible.flatMap((visible) => rows.filter((row) => row.tenantId === visible.tenantId && row.code === visible.code))
+      : movedVisible.filter((row) => !spotKeys.has(row.key));
     setRows(next); endDrag(); setNotice('並び順を保存しています…'); setError('');
     try { await saveTenantOrder(supabase, propertyId, next.map((row) => row.tenantId)); await saveBillingCodeOrder(supabase, propertyId, next.map((row) => billingCodeIds[row.code])); setNotice('テナント並び順を保存しました。'); }
     catch (saveError) { setError(saveError instanceof Error ? saveError.message : 'テナント並び順を保存できませんでした'); setNotice(''); }
@@ -222,9 +234,9 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
   const mergedHeaderSpan = (index: number) => {
     if (kind !== 'invoice' || !showByInvoice) return 1;
     const row = visibleRows[index];
-    if (index > 0 && visibleRows[index - 1].tenantId === row.tenantId && visibleRows[index - 1].code === row.code) return 0;
+    if (index > 0 && visibleRows[index - 1].tenantId === row.tenantId && visibleRows[index - 1].code === row.code && visibleRows[index - 1].annualRole === row.annualRole) return 0;
     let span = 1;
-    while (index + span < visibleRows.length && visibleRows[index + span].tenantId === row.tenantId && visibleRows[index + span].code === row.code) span += 1;
+    while (index + span < visibleRows.length && visibleRows[index + span].tenantId === row.tenantId && visibleRows[index + span].code === row.code && visibleRows[index + span].annualRole === row.annualRole) span += 1;
     return span;
   };
   const spotKeys = new Set(spotRows.map((row) => row.key));
@@ -253,8 +265,8 @@ export function BillingStatementPage({ kind, propertyId, propertyName, period, c
       <colgroup><col className="statement-handle" /><col style={{ width: columnWidths.code }} /><col style={{ width: columnWidths.floor }} /><col style={{ width: columnWidths.tenant }} />{columns.map((column) => <col style={{ width: columnWidths.amount }} key={column.key} />)}<col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} />{kind === 'payment' && <><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.amount }} /><col style={{ width: columnWidths.date }} /></>}</colgroup>
       <thead><tr><th aria-label="並べ替え" /><th>コード{resizer('コード', 'code')}</th><th>階{resizer('階', 'floor')}</th><th>テナント名{resizer('テナント名', 'tenant')}</th>{columns.map((column) => <th className="numeric" key={column.key}>{column.label}{resizer(column.label, 'amount')}</th>)}<th className="numeric">小計{resizer('小計', 'amount')}</th><th className="numeric">消費税{resizer('消費税', 'amount')}</th><th className="numeric">合計{resizer('合計', 'amount')}</th>{kind === 'payment' && <><th className="numeric">未入金額{resizer('未入金額', 'amount')}</th><th className="numeric">入金額{resizer('入金額', 'amount')}</th><th className="statement-payment-date">入金日{resizer('入金日', 'date')}</th></>}</tr></thead>
       <tbody>{loading ? <tr><td colSpan={columnCount + 1}>読み込み中…</td></tr> : visibleRows.map((row, index) => <tr key={row.key} className={[spotKeys.has(row.key) ? 'statement-spot-row' : '', dragIndex === index ? 'statement-dragging' : '', dropBefore === index ? 'statement-drop-before' : '', dropBefore === index + 1 && index === visibleRows.length - 1 ? 'statement-drop-after' : ''].filter(Boolean).join(' ') || undefined} onDragOver={(event) => dragOver(event, index)} onDrop={(event) => void drop(event)}>
-        <td className="statement-handle-cell"><span className={`statement-drag-handle${spotKeys.has(row.key) ? ' statement-drag-handle-hidden' : ''}`} draggable={!spotKeys.has(row.key) && (kind !== 'invoice' || showByInvoice)} title={spotKeys.has(row.key) ? undefined : 'ドラッグして並べ替え'} aria-label={spotKeys.has(row.key) ? undefined : `${row.tenantName}を並べ替え`} aria-hidden={spotKeys.has(row.key) || undefined} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.key); setDragIndex(index); }} onDragEnd={endDrag}>⋮⋮</span></td>
-        {mergedHeaderSpan(index) > 0 && <><td rowSpan={mergedHeaderSpan(index)}><strong>{row.code || '—'}</strong></td><td rowSpan={mergedHeaderSpan(index)}>{row.floor.replace(/[FＦ]$/i, '') || '—'}</td><td rowSpan={mergedHeaderSpan(index)}>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}</td></>}
+        {!(row.annualInvoiceKey && visibleRows[index - 1]?.annualInvoiceKey === row.annualInvoiceKey) && <td className="statement-handle-cell" rowSpan={row.annualInvoiceKey && visibleRows[index + 1]?.annualInvoiceKey === row.annualInvoiceKey ? 2 : 1}><span className={`statement-drag-handle${spotKeys.has(row.key) ? ' statement-drag-handle-hidden' : ''}`} draggable={!spotKeys.has(row.key)} title={spotKeys.has(row.key) ? undefined : 'ドラッグして並べ替え'} aria-label={spotKeys.has(row.key) ? undefined : `${row.tenantName}を並べ替え`} aria-hidden={spotKeys.has(row.key) || undefined} onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.key); setDragIndex(index); }} onDragEnd={endDrag}>⋮⋮</span></td>}
+        {mergedHeaderSpan(index) > 0 && <><td className="statement-code-cell" rowSpan={mergedHeaderSpan(index)}><strong>{row.code || '—'}</strong></td><td className="statement-floor-cell" rowSpan={mergedHeaderSpan(index)}>{row.floor.replace(/[FＦ]$/i, '') || '—'}</td><td className="statement-tenant-cell" rowSpan={mergedHeaderSpan(index)}>{row.tenantName}{spotKeys.has(row.key) && <small className="statement-spot-label">スポット</small>}</td></>}
         {columns.map((column) => <td className={`numeric${kind === 'invoice' && highlightedAmounts[row.key]?.includes(column.key) ? ' statement-highlighted-amount' : ''}`} key={column.key}>{amount(row.amounts[column.key] ?? 0)}</td>)}
         <td className="numeric">{amount(row.subtotal)}</td><td className="numeric">{amount(row.tax)}</td><td className="numeric total">{amount(row.total)}</td>
         {kind === 'payment' && <><td className="numeric">{amount(paymentDisplay[row.key]?.unpaid ?? row.total)}</td><td className="numeric">{amount(paymentDisplay[row.key]?.received ?? 0)}</td><td className="statement-payment-date">{paymentDisplay[row.key]?.dates.map((date) => date.replace(/-/g, '/')).join('・') || '—'}</td></>}
