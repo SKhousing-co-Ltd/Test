@@ -572,6 +572,11 @@ a {
   margin: 0 auto;
   padding: 24px clamp(16px, 2vw, 32px) 40px;
 }
+.page-content:has(> .rent-roll-page) {
+  max-width: none;
+  padding-right: 1vw;
+  padding-left: 1vw;
+}
 .welcome-row,
 .page-heading,
 .contracts-toolbar {
