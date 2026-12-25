@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { supabase } from './lib/supabase';
 import './AppsuiteRequestRoutingPage.css';
 
-type ActionType = 'contract_create' | 'contract_update' | 'contract_terminate' | 'other' | 'excluded';
+type ActionType = 'contract_create' | 'contract_update' | 'contract_terminate' | 'contract_cancel' | 'other' | 'excluded';
 type Classification = { appsuite_code: string; display_name: string; action_type: ActionType; is_enabled: boolean };
 type Property = { asset_id: string; asset_name: string };
 type Staff = { user_id: string; employee: { employee_name: string } | null };
@@ -23,6 +23,7 @@ const actionLabels: Record<ActionType, string> = {
   contract_create: '新規契約',
   contract_update: '契約変更',
   contract_terminate: '解約',
+  contract_cancel: 'キャンセル',
   other: 'その他',
   excluded: '対象外',
 };
@@ -199,7 +200,7 @@ export function AppsuiteRequestRoutingPage() {
       <div className="appsuite-routing-table-wrap"><table className="appsuite-routing-table appsuite-routing-request-table"><thead><tr><th>稟議番号</th><th>分類</th><th>物件・契約者</th><th>担当者</th><th /></tr></thead><tbody>
         {requests.map((request) => <tr key={request.change_request_id}>
           <td><strong>{request.source_record?.ringi_number ?? request.appsuite_code ?? '稟議番号未設定'}</strong><small>{request.status === 'on_hold' ? '保留中' : request.status === 'in_review' ? '確認中' : '未対応'}</small></td>
-          <td>{request.classification_category === 'unclassified' ? '未分類' : request.classification_category === 'new_contract' ? '新規契約' : request.classification_category === 'change' ? '変更' : request.classification_category === 'termination' ? '解約' : 'その他'}</td>
+          <td>{request.classification_category === 'unclassified' ? '未分類' : request.classification_category === 'new_contract' ? '新規契約' : request.classification_category === 'change' ? '変更' : request.classification_category === 'termination' ? '解約' : request.classification_category === 'cancel' ? 'キャンセル' : 'その他'}</td>
           <td>{request.source_record?.property_name ?? '物件未設定'}<small>{request.source_record?.tenant_name ?? request.title}</small></td>
           <td><select aria-label={`${request.source_record?.ringi_number ?? request.change_request_id}の担当者`} value={requestAssignees[request.change_request_id] ?? ''} onChange={(event) => setRequestAssignees((current) => ({ ...current, [request.change_request_id]: event.target.value }))}><option value="">未割当</option>{staff.map((person) => <option key={person.user_id} value={person.user_id}>{staffName.get(person.user_id)}</option>)}</select></td>
           <td><button type="button" className="secondary-button" onClick={() => void saveRequestAssignee(request.change_request_id)} disabled={busy}>保存</button></td>

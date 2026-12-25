@@ -232,6 +232,7 @@ export function ContractDocumentPage() {
         "lease_contract_id, contract_type, contract_start_date, tenant:tenant_master(tenant_name), contract_units:lease_contract_unit(unit:unit_master(unit_code, unit_name, asset:asset_master(asset_name)))",
       )
       .neq("contract_status", "draft")
+      .neq("contract_status", "cancelled")
       .order("contract_start_date", { ascending: false, nullsFirst: false });
     if (optionsError) {
       setContractOptionsError(optionsError.message);

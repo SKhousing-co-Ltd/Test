@@ -33,6 +33,7 @@ type ContractOption = {
   tenant: { tenant_name: string } | null;
 };
 type CancellationCandidate = { appsuite_record_id: string; ringi_number: string | null; property_name: string | null; tenant_name: string | null; approval_status: string | null; is_cancelled: boolean; lease_contract_id: string | null };
+type ApprovalCancellationContractCandidate = { lease_contract_id: string; property_name: string; tenant_name: string | null; contract_status: string; contract_start_date: string | null; contract_end_date: string | null };
 type ContractOperation = { action: 'set_field' | 'link_unit' | 'unlink_unit'; entity_type?: 'lease_contract' | 'lease_contract_unit'; entity_id?: string; unit_id?: string; field_name?: string; value: unknown; effective_date?: string };
 type ParkingScope = 'internal' | 'external';
 type RecheckResult = { outcome?: 'applied' | 'open' | 'skipped' | 'not_eligible'; evaluation_kind?: string };
@@ -154,7 +155,7 @@ function useTextFilter<T>(items: T[], initial: string, textOf: (item: T) => stri
   }, [items, query]);
   return { query, setQuery, filtered };
 }
-const requestTypeLabel: Record<string, string> = { contract_create: '新規契約', contract_update: '契約変更', approval_cancel: '稟議取消', contract_cancellation_review: '取消後の契約確認', parking_fee_setup: '駐車料設定', contract_term_type_confirmation: '契約形態確認', contract_renewal_due: '契約更新確認', fixed_term_contract_end: '定期賃貸借契約終了確認', tenant_payment_import: '入金取込' };
+const requestTypeLabel: Record<string, string> = { contract_create: '新規契約', contract_update: '契約変更', contract_cancel: 'キャンセル', approval_cancel: '稟議取消', contract_cancellation_review: '取消後の契約確認', parking_fee_setup: '駐車料設定', contract_term_type_confirmation: '契約形態確認', contract_renewal_due: '契約更新確認', fixed_term_contract_end: '定期賃貸借契約終了確認', tenant_payment_import: '入金取込' };
 const requestTypeGroup = (request: ChangeRequest) => request.request_type.startsWith('contract_') || request.request_type === 'approval_cancel' ? 'contract' : request.request_type === 'parking_fee_setup' ? 'parking' : request.request_type === 'tenant_payment_import' || request.source_type === 'initial_import' ? 'import' : 'other';
 const requestTypeGroupLabel: Record<string, string> = { contract: '契約', parking: '駐車場', import: '取込確認', other: 'その他' };
 function relatedWorkflowLinks(request: ChangeRequest): { to: string; label: string }[] {
@@ -677,6 +678,8 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   const [operations, setOperations] = useState<ContractOperation[]>(Array.isArray(request.proposed_payload.operations) ? request.proposed_payload.operations as ContractOperation[] : []);
   const [noSystemReason, setNoSystemReason] = useState(String(request.proposed_payload.no_system_reason ?? ''));
   const [candidates, setCandidates] = useState<CancellationCandidate[]>([]);
+  const [approvalContractCandidates, setApprovalContractCandidates] = useState<ApprovalCancellationContractCandidate[]>([]);
+  const [selectedApprovalContractIds, setSelectedApprovalContractIds] = useState<string[]>(() => Array.isArray(request.proposed_payload.lease_contract_ids) ? request.proposed_payload.lease_contract_ids.map(String) : []);
   const [targetRecordId, setTargetRecordId] = useState(request.target_appsuite_record_id ?? '');
   const [cancelMode, setCancelMode] = useState<'source_only' | 'create_contract_follow_up'>((request.proposed_payload.mode as 'source_only' | 'create_contract_follow_up') ?? 'source_only');
   const [cancelNote, setCancelNote] = useState(String(request.proposed_payload.note ?? ''));
@@ -726,6 +729,26 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
       });
   }, [request.change_request_id, request.request_type, targetRecordId, onError]);
 
+  useEffect(() => {
+    if (request.request_type !== 'approval_cancel' || !supabase || !targetRecordId) {
+      setApprovalContractCandidates([]);
+      setSelectedApprovalContractIds([]);
+      return;
+    }
+    let cancelled = false;
+    void supabase.rpc('list_approval_cancellation_contract_candidates', {
+      p_change_request_id: request.change_request_id,
+      p_target_appsuite_record_id: targetRecordId,
+    }).then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) { onError(`紐づく契約候補を読み込めませんでした: ${error.message}`); return; }
+      const next = (data ?? []) as ApprovalCancellationContractCandidate[];
+      setApprovalContractCandidates(next);
+      setSelectedApprovalContractIds((current) => current.filter((id) => next.some((item) => item.lease_contract_id === id)));
+    });
+    return () => { cancelled = true; };
+  }, [onError, request.change_request_id, request.request_type, supabase, targetRecordId]);
+
   const propertyUnits = useMemo(() => {
     const typeOrder: Record<string, number> = { parking: 0, bicycle_parking: 1, signage: 2, antenna: 3, warehouse: 4, office: 5, residential: 6, retail: 7, other: 8 };
     const contractUnitType = ({ parking: 'parking', bicycle_parking: 'bicycle_parking', warehouse: 'warehouse', signage: 'signage', antenna: 'antenna' } as Record<string, string | undefined>)[contractType];
@@ -771,21 +794,23 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
     await onSaved('目視確認した契約変更を保存しました。');
   };
   const saveCancellation = async () => {
-    if (!supabase || !targetRecordId || !cancelNote.trim()) { onError('取消対象と確認メモを入力してください。'); return; }
+    if (!supabase || !targetRecordId || !cancelNote.trim() || !selectedApprovalContractIds.length) { onError('取消対象と確認メモを入力してください。'); return; }
     onWorking(true); onError('');
-    const { error } = await supabase.rpc('save_approval_cancellation_draft', {
+    const { error } = await supabase.rpc('save_approval_cancellation_with_contracts', {
       p_change_request_id: request.change_request_id, p_expected_row_version: request.row_version,
       p_target_appsuite_record_id: targetRecordId, p_mode: cancelMode, p_note: cancelNote.trim(),
+      p_lease_contract_ids: selectedApprovalContractIds,
     });
     onWorking(false); if (error) { onError(`取消確認を保存できませんでした: ${error.message}`); return; }
     await onSaved('取消対象と処理方法を保存しました。');
   };
   const confirmCancellation = async () => {
-    if (!supabase || !window.confirm('対象稟議を取消済みにします。契約データは自動変更されません。実行しますか？')) return;
+    if (!supabase || !window.confirm('\u9078\u629e\u3057\u305f\u5951\u7d04\u3068CAN\u7a1f\u8b70\u306e\u95a2\u9023\u3092\u4fdd\u5b58\u3057\u3001\u5951\u7d04\u3092\u53d6\u308a\u6d88\u3057\u307e\u3059\u3002\u53d6\u308a\u4e0b\u3052\u5bfe\u8c61\u306e\u7a1f\u8b70\u3082\u53d6\u6d88\u3057\u307e\u3059\u3002\u5b9f\u884c\u3057\u307e\u3059\u304b\uff1f')) return;
     onWorking(true); onError('');
-    const { error } = await supabase.rpc('confirm_approval_cancellation', {
+    const { error } = await supabase.rpc('confirm_approval_cancellation_with_contracts', {
       p_change_request_id: request.change_request_id, p_expected_row_version: request.row_version,
       p_mode: cancelMode, p_note: cancelNote.trim() || String(request.proposed_payload.note ?? ''),
+      p_lease_contract_ids: selectedApprovalContractIds,
     });
     onWorking(false); if (error) { onError(`取消を確定できませんでした: ${error.message}`); return; }
     await onSaved('決裁済み稟議を取消済みにしました。');
@@ -862,15 +887,21 @@ function AppsuiteContractEditor({ request, properties, tenants, units, contracts
   if (request.request_type === 'approval_cancel') return <section className="change-card">
     <h4>決裁済み稟議の取消確認</h4><p>取下稟議番号と一致した候補だけを表示します。既存契約は自動変更されません。</p>
     <ChecklistBox items={['取下稟議番号に一致する決裁済み稟議を確認します。', '取消後、契約データの確認も必要かを判断します。']} />
-    {candidates.length === 0 ? <p className="notice">一致する決裁済み稟議がありません。対象フォームを同期してから再確認してください。</p> : <div className="change-diff-table"><div className="change-diff-head"><span>対象</span><span>物件・テナント</span><span>反映状態</span></div>{candidates.map((candidate) => <label key={candidate.appsuite_record_id}><span><input type="radio" disabled={request.status === 'resolved'} checked={targetRecordId === candidate.appsuite_record_id} onChange={() => setTargetRecordId(candidate.appsuite_record_id)} /> {candidate.ringi_number}</span><span>{candidate.property_name ?? '物件未設定'} / {candidate.tenant_name ?? 'テナント未設定'}</span><span>{candidate.is_cancelled ? '取消済み' : candidate.lease_contract_id ? '契約反映済み' : '未反映'}</span></label>)}</div>}
+    {candidates.length === 0 ? <p className="notice">一致する決裁済み稟議がありません。対象フォームを同期してから再確認してください。</p> : <div className="change-diff-table"><div className="change-diff-head"><span>対象</span><span>物件・テナント</span><span>反映状態</span></div>{candidates.map((candidate) => <label key={candidate.appsuite_record_id}><span><input type="radio" disabled={request.status === 'resolved'} checked={targetRecordId === candidate.appsuite_record_id} onChange={() => { setTargetRecordId(candidate.appsuite_record_id); setSelectedApprovalContractIds([]); }} /> {candidate.ringi_number}</span><span>{candidate.property_name ?? '物件未設定'} / {candidate.tenant_name ?? 'テナント未設定'}</span><span>{candidate.is_cancelled ? '取消済み' : candidate.lease_contract_id ? '契約反映済み' : '未反映'}</span></label>)}</div>}
     <label>取消後の処理<select disabled={request.status === 'resolved'} value={cancelMode} onChange={(e) => setCancelMode(e.target.value as typeof cancelMode)}><option value="source_only">稟議連携だけ取消</option><option value="create_contract_follow_up">反映済み契約の確認タスクも作成</option></select></label>
     <label>確認メモ<textarea disabled={request.status === 'resolved'} value={cancelNote} onChange={(e) => setCancelNote(e.target.value)} placeholder="対象稟議、申請理由、確認資料を記録" /></label>
     <ChangeSummary rows={[
       { label: '対象稟議', before: '—', after: candidates.find((c) => c.appsuite_record_id === targetRecordId)?.ringi_number ?? '未選択' },
       { label: '取消後の処理', before: '—', after: cancelMode === 'create_contract_follow_up' ? '確認タスクも作成' : '稟議連携だけ取消' },
     ]} />
-    {request.status !== 'resolved' && <ActionButton className="secondary-button" onClick={() => void saveCancellation()} disabled={working || !candidates.length} label="取消確認を保存" hint="入力内容を保存します。正本データはまだ変更されません。" />}
-    {request.status === 'resolved' && canWrite && <ActionButton className="primary-button" onClick={() => void confirmCancellation()} disabled={working} label="取消を確定" hint="対象の稟議を取消済みとして登録します。反映済み契約は自動変更せず、必要なら確認タスクを作成します。" />}
+    <section className="change-unit-picker"><strong>取り消す契約候補</strong><p className="muted">選択した取り下げ対象稟議に紐づく契約を表示します。契約を選択すると、CAN稟議との関連を保存して契約状態を「取り消し」にします。</p>
+      {!targetRecordId ? <p className="notice">先に取り下げ対象の稟議を選択してください。</p> : approvalContractCandidates.length === 0 ? <p className="notice">選択した稟議に紐づく、キャンセル可能な契約が見つかりません。稟議と契約の紐づけを確認してください。</p> : approvalContractCandidates.map((contract) => <label key={contract.lease_contract_id} className="check">
+        <input type="checkbox" disabled={!canWrite || request.status === 'applied' || request.status === 'excluded'} checked={selectedApprovalContractIds.includes(contract.lease_contract_id)} onChange={(event) => setSelectedApprovalContractIds((current) => event.target.checked ? [...current, contract.lease_contract_id] : current.filter((id) => id !== contract.lease_contract_id))} />
+        {contract.property_name} / {contract.tenant_name ?? 'テナント未設定'} / {contract.contract_start_date ?? '開始日未設定'}〜{contract.contract_end_date ?? '継続中'} / {contract.contract_status === 'active' ? '有効' : contract.contract_status === 'scheduled' ? '予定' : '下書き'}
+      </label>)}
+    </section>
+    {request.status !== 'resolved' && <ActionButton className="secondary-button" onClick={() => void saveCancellation()} disabled={working || !candidates.length || !selectedApprovalContractIds.length} label="取消確認を保存" hint="入力内容を保存します。正本データはまだ変更されません。" />}
+    {request.status === 'resolved' && canWrite && <ActionButton className="primary-button" onClick={() => void confirmCancellation()} disabled={working || !selectedApprovalContractIds.length} label="取消を確定" hint="\u9078\u629e\u3057\u305f\u5951\u7d04\u3092\u53d6\u308a\u6d88\u3057\u3001CAN\u7a1f\u8b70\u3068\u7d10\u3065\u3051\u3066\u53d6\u308a\u4e0b\u3052\u5bfe\u8c61\u306e\u7a1f\u8b70\u3092\u53d6\u6d88\u3057\u307e\u3059\u3002" />}
     {request.status === 'resolved' && !canWrite && <p className="notice">この依頼に割り当てられた担当者またはシステム管理者が確定できます。</p>}
   </section>;
   return null;
@@ -911,6 +942,8 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
   const [manualContractSearch, setManualContractSearch] = useState('');
   const [manualContractId, setManualContractId] = useState('');
   const [terminationContractIds, setTerminationContractIds] = useState<string[]>([]);
+  const [cancelContractIds, setCancelContractIds] = useState<string[]>([]);
+  const [cancelPropertyId, setCancelPropertyId] = useState('');
   const [verifiedLinkIds, setVerifiedLinkIds] = useState<string[]>([]);
   const [confirmedFields, setConfirmedFields] = useState<Record<string, boolean>>({});
   const [reconciliationNote, setReconciliationNote] = useState('');
@@ -1044,7 +1077,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
       fetchAllPages<PropertyOption>((from, to) => client.from('asset_master').select('asset_id, asset_name, is_rent_roll_visible').order('asset_code', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<PropertyOption>>),
       fetchAllPages<TenantOption>((from, to) => client.from('tenant_master').select('tenant_id, tenant_name, external_tenant_code').order('tenant_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<TenantOption>>),
       fetchAllPages<UnitOption>((from, to) => client.from('unit_master').select('unit_id, property_id, unit_code, unit_name, floor_label, unit_type, is_active').order('unit_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<UnitOption>>),
-      fetchAllPages<ContractOption>((from, to) => client.from('lease_contract').select('lease_contract_id, tenant_id, row_version, contract_status, contract_type, lease_term_type, contract_start_date, contract_end_date, renewal_due_date, actual_end_date, period_month_offset, tenant:tenant_master(tenant_name)').neq('contract_status', 'draft').order('lease_contract_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<ContractOption>>),
+      fetchAllPages<ContractOption>((from, to) => client.from('lease_contract').select('lease_contract_id, tenant_id, row_version, contract_status, contract_type, lease_term_type, contract_start_date, contract_end_date, renewal_due_date, actual_end_date, period_month_offset, tenant:tenant_master(tenant_name)').order('lease_contract_id', { ascending: true }).range(from, to) as unknown as PromiseLike<PageResponse<ContractOption>>),
     ]).then(([contractUnitResult, propertyResult, tenantResult, unitResult, contractResult]) => {
       const firstError = contractUnitResult.error ?? propertyResult.error ?? tenantResult.error ?? unitResult.error ?? contractResult.error;
       if (firstError) { setError(`契約候補を読み込めませんでした: ${firstError.message}`); return; }
@@ -1054,6 +1087,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     });
   }, [role]);
   const selected = requests.find((request) => request.change_request_id === selectedId) ?? null;
+  useEffect(() => { setCancelContractIds([]); setCancelPropertyId(''); }, [selected?.change_request_id]);
   useEffect(() => {
     setTerminationScope('contract');
     setTerminationUnitIds([]);
@@ -1122,6 +1156,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
   const canApplyResolved = hasRequestWriteAccess && selected?.status === 'resolved';
   const reviewOnly = selected ? isReviewOnlyImport(selected) : false;
   const isAppsuiteContractRequest = selected ? ['contract_create', 'contract_update', 'contract_terminate', 'approval_cancel', 'contract_cancellation_review'].includes(selected.request_type) : false;
+  const isContractCancellation = selected?.request_type === 'contract_cancel';
   const isLinkedContractCreate = selected?.request_type === 'contract_create' && workflowLinksRecordId === selectedAppsuiteRecordId && workflowLinks.length > 0;
   const isContractCreateLinkLoading = selected?.request_type === 'contract_create' && !!selectedAppsuiteRecordId && workflowLinksRecordId !== selectedAppsuiteRecordId;
   const isParkingFeeRequest = selected?.request_type === 'parking_fee_setup';
@@ -1157,6 +1192,10 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
       ? contractUnits.filter((unit) => targetContractIdSet.has(unit.lease_contract_id ?? unit.contract?.lease_contract_id ?? ''))
       : [];
   }, [contractUnits, terminationTargetContractIds]);
+  const cancellationContracts = useMemo(() => contracts.filter((contract) => {
+    if (!isContractCancellation || !['draft', 'scheduled', 'active'].includes(contract.contract_status)) return false;
+    return contractUnits.some((unit) => (unit.lease_contract_id ?? unit.contract?.lease_contract_id) === contract.lease_contract_id && unit.unit?.property_id === cancelPropertyId);
+  }), [cancelPropertyId, contractUnits, contracts, isContractCancellation]);
   const threadTimeline = useMemo<ThreadTimelineEntry[]>(() => {
     if (!selected) return [];
     const comments: ThreadTimelineEntry[] = (selected.comments ?? []).map((entry) => ({ id: entry.change_request_comment_id, created_at: entry.created_at, type: 'comment', title: '対応メモ', body: entry.body }));
@@ -1534,6 +1573,21 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
     if (confirmError) { setError(`確認完了にできませんでした: ${confirmError.message}`); return; }
     setMessage('手動反映の確認を記録し、対応依頼を完了しました。'); await loadRequests();
   };
+  const cancelSelectedContracts = async () => {
+    if (!selected || !supabase || !cancelContractIds.length) return;
+    if (!window.confirm(`選択した${cancelContractIds.length}件の契約をキャンセルします。キャンセル後はレントロールと期間衝突判定から除外されます。続けますか？`)) return;
+    setWorking(true); setError('');
+    const { error: cancelError } = await supabase.rpc('complete_appsuite_contract_cancellation', {
+      p_change_request_id: selected.change_request_id,
+      p_expected_row_version: selected.row_version,
+      p_lease_contract_ids: cancelContractIds,
+    });
+    setWorking(false);
+    if (cancelError) { setError(`契約をキャンセルできませんでした: ${cancelError.message}`); return; }
+    setMessage('選択した契約をキャンセルしました。復元が必要な場合はバックエンドで手動修正してください。');
+    setCancelContractIds([]);
+    await loadRequests();
+  };
   const acknowledgeSourceUpdate = async () => {
     if (!selected || !supabase) return;
     setWorking(true); setError('');
@@ -1744,6 +1798,18 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         {isTenantPaymentImport && <GlobalPaymentImportPage key={selected.change_request_id} canEdit={editable} initialJournalMonth={String(selected.source_payload.journal_month ?? '')} onImported={() => { setMessage('仕訳日記帳を取り込み、対応依頼を完了しました。'); void loadRequests(); }} />}
         {isContractDeadlineRequest && editable ? <ContractDeadlineRequestEditor key={`${selected.change_request_id}-${selected.row_version}-${selectedContract?.row_version ?? 'loading'}-${contractUnits.length}`} request={selected} contract={selectedContract} contractUnits={contractUnits} role={role} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} onHold={() => setStatus('on_hold')} /> : null}
         {isContractCreateLinkLoading && <p className="muted">既存契約リンクを確認中です…</p>}
+        {isContractCancellation && selected.source_type === 'desknets' && <section className="change-card">
+          <h4>契約キャンセル</h4><p>下書き・予定・有効の契約を同一物件内で複数選択できます。確定後の復元はできず、必要な場合はバックエンドで手動修正します。</p>
+          {editable ? <><label>対象物件<select value={cancelPropertyId} onChange={(event) => { setCancelPropertyId(event.target.value); setCancelContractIds([]); }}><option value="">物件を選択してください</option>{properties.filter((property) => property.is_rent_roll_visible).map((property) => <option key={property.asset_id} value={property.asset_id}>{property.asset_name}</option>)}</select></label>
+            <fieldset className="termination-unit-picker"><legend>キャンセルする契約（{cancelContractIds.length}件選択）</legend>{cancellationContracts.length ? cancellationContracts.map((contract) => {
+              const linkedUnits = contractUnits.filter((unit) => (unit.lease_contract_id ?? unit.contract?.lease_contract_id) === contract.lease_contract_id && unit.unit?.property_id === cancelPropertyId);
+              const unitLabel = linkedUnits.map((unit) => `${unit.unit?.floor_label ?? ''} ${unit.unit?.unit_code ?? ''} ${unit.unit?.unit_name ?? ''}`.trim()).filter(Boolean).join('、');
+              const status = contract.contract_status === 'draft' ? '下書き' : contract.contract_status === 'scheduled' ? '予定' : '有効';
+              return <label key={contract.lease_contract_id} className="termination-unit-option"><input type="checkbox" checked={cancelContractIds.includes(contract.lease_contract_id)} onChange={(event) => setCancelContractIds((ids) => event.target.checked ? [...ids, contract.lease_contract_id] : ids.filter((id) => id !== contract.lease_contract_id))} /><span><strong>{contract.tenant?.tenant_name ?? 'テナント未設定'} / {unitLabel || '区画未設定'}</strong><small>{properties.find((property) => property.asset_id === cancelPropertyId)?.asset_name} / {contract.contract_start_date ?? '開始日未設定'} ～ {contract.contract_end_date ?? '継続中'} / {status}</small></span></label>;
+            }) : <p className="muted">{cancelPropertyId ? 'キャンセル可能な契約はありません。' : '物件を選択してください。'}</p>}</fieldset>
+            <ActionButton className="primary-button" onClick={() => void cancelSelectedContracts()} disabled={working || cancelContractIds.length === 0} label={working ? '処理中…' : `選択した${cancelContractIds.length}件をキャンセル`} hint="契約状態を取り消しにし、キャンセル後はレントロールと期間衝突判定から除外します。" />
+          </> : <p className="muted">未完了のキャンセル依頼を選択してください。</p>}
+        </section>}
         {isAppsuiteContractRequest && !isLinkedContractCreate && !isContractCreateLinkLoading && (editable || canApplyResolved) && <AppsuiteContractEditor key={`${selected.change_request_id}-${selected.row_version}`} request={selected} properties={properties.filter((property) => property.is_rent_roll_visible)} tenants={tenants} units={units} contracts={contracts} contractUnits={contractUnits} role={role} canWrite={hasRequestWriteAccess} working={working} onWorking={setWorking} onError={setError} onSaved={async (nextMessage) => { setMessage(nextMessage); await loadRequests(); }} />}
         {!isAppsuiteContractRequest && !isParkingFeeRequest && !isContractDeadlineRequest && !isTenantPaymentImport && !isGuaranteeCodeSwitch && !isManualConfirmationRequest && !isUnclassifiedRequest && (reviewOnly ? <section className="change-card change-no-edit"><h4>契約条件の入力は不要です</h4><p>この依頼は、取込内容と元資料の一致を確認する作業です。確認した資料と結果を対応メモに残してください。</p></section> : <section className="change-card"><h4>反映する契約条件</h4><p>現在の値と反映予定の値を確認します。</p><div className="change-diff-table"><div className="change-diff-head"><span>項目</span><span>現在</span><span>反映予定</span></div>{domainItems.map((item) => <div key={item.change_request_item_id}><strong>{item.field_name || '未設定'}</strong><span>{prettyValue(item.current_value)}</span><span className="proposed-value">{prettyValue(item.proposed_value)}</span></div>)}</div></section>)}
         {isManualConfirmationRequest && <section className="change-card change-no-edit"><h4>その他の申請内容</h4><p>この依頼から契約データへ自動反映する項目はありません。必要な処理を手動で行い、内容を確認してから完了してください。</p><strong>稟議コード: {selected.appsuite_code ?? '不明'}</strong></section>}
@@ -1758,7 +1824,7 @@ export function ChangeRequestWorkbenchPage({ role }: { role: AccountRole }) {
         <section className="change-card thread-history-card"><div className="thread-history-heading"><div><h4>案件スレッド</h4><p>確認内容、コメント、状態変更の履歴を時系列で記録します。</p></div><span>{threadTimeline.length}件</span></div><div className="thread-history-timeline">{threadTimeline.length ? threadTimeline.map((entry) => <article key={`${entry.type}-${entry.id}`} className={`thread-history-entry ${entry.type}`}><i>{entry.type === 'comment' ? '●' : '✓'}</i><div><header><strong>{entry.title}</strong><time>{formatDate(entry.created_at)}</time></header>{entry.body && <p>{entry.body}</p>}</div></article>) : <p className="muted">この案件の記録はまだありません。</p>}</div>{editable && <div className="thread-comment-composer"><textarea value={comment} onChange={(event) => setComment(event.target.value)} placeholder="確認した資料、照合結果、判断理由を記録…" /><button className="primary-button" onClick={() => void addComment()} disabled={working || !comment.trim()}>{working ? '保存中…' : 'コメントを追加'}</button></div>}</section>
         {!isLinkedContractCreate && !isContractCreateLinkLoading && selected.request_type === 'contract_terminate' && editable && <footer className="change-actions"><ActionButton className="secondary-button" onClick={() => void setStatus('on_hold')} disabled={working} label="保留にする" hint="後で対応するため保留にします。データは変更されません。" /><ActionButton className="secondary-button" onClick={() => void setStatus('excluded')} disabled={working} label="対象外にする" hint="この依頼を対応不要として終了します。データは変更されません。" /></footer>}
         {isManualConfirmationRequest && editable && <footer className="change-actions"><ActionButton className="primary-button" onClick={() => void confirmOtherRequest()} disabled={working} label={working ? '確認中…' : '確認完了'} hint="手動反映の完了を確認し、対応依頼を処理済みにします。" /></footer>}
-        {!isLinkedContractCreate && !isContractCreateLinkLoading && selected.request_type !== 'contract_terminate' && !isManualConfirmationRequest && !isUnclassifiedRequest && !isTenantPaymentImport && !isGuaranteeCodeSwitch && (editable && !isParkingFeeRequest && !isContractDeadlineRequest ? <footer className="change-actions"><ActionButton className="secondary-button" onClick={() => void setStatus('on_hold')} disabled={working} label="保留にする" hint="後で対応するため保留にします。データは変更されません。" /><ActionButton className="secondary-button" onClick={() => void setStatus('excluded')} disabled={working} label="対象外にする" hint="この依頼を対応不要として終了します。データは変更されません。" /><ActionButton className="primary-button" onClick={() => void resolve()} disabled={working || !!selected.items?.some((item) => item.validation_status !== 'valid')} label={working ? '処理中…' : selected.items?.some((item) => item.validation_status !== 'valid') ? '確認項目が未完了' : '確認完了にする'} hint="未完了の確認項目を上で確認してください。すべて確認済みになると完了できます。" /></footer> : canApplyResolved && selected.request_type !== 'approval_cancel' && !isParkingFeeRequest && !isContractDeadlineRequest && !isTenantPaymentImport && !isGuaranteeCodeSwitch ? <footer className="change-actions"><p>最終確認後、正本へ反映します。</p><ActionButton className="primary-button" onClick={() => void apply()} disabled={working} label={working ? '処理中…' : '内容を確定'} hint="確認済みの内容を正本データへ反映します。この操作は取り消せません。" /></footer> : null)}
+        {!isContractCancellation && !isLinkedContractCreate && !isContractCreateLinkLoading && selected.request_type !== 'contract_terminate' && !isManualConfirmationRequest && !isUnclassifiedRequest && !isTenantPaymentImport && !isGuaranteeCodeSwitch && (editable && !isParkingFeeRequest && !isContractDeadlineRequest ? <footer className="change-actions"><ActionButton className="secondary-button" onClick={() => void setStatus('on_hold')} disabled={working} label="保留にする" hint="後で対応するため保留にします。データは変更されません。" /><ActionButton className="secondary-button" onClick={() => void setStatus('excluded')} disabled={working} label="対象外にする" hint="この依頼を対応不要として終了します。データは変更されません。" /><ActionButton className="primary-button" onClick={() => void resolve()} disabled={working || !!selected.items?.some((item) => item.validation_status !== 'valid')} label={working ? '処理中…' : selected.items?.some((item) => item.validation_status !== 'valid') ? '確認項目が未完了' : '確認完了にする'} hint="未完了の確認項目を上で確認してください。すべて確認済みになると完了できます。" /></footer> : canApplyResolved && selected.request_type !== 'approval_cancel' && !isParkingFeeRequest && !isContractDeadlineRequest && !isTenantPaymentImport && !isGuaranteeCodeSwitch ? <footer className="change-actions"><p>最終確認後、正本へ反映します。</p><ActionButton className="primary-button" onClick={() => void apply()} disabled={working} label={working ? '処理中…' : '内容を確定'} hint="確認済みの内容を正本データへ反映します。この操作は取り消せません。" /></footer> : null)}
       </> : <p className="change-empty">{filter === 'open' && !search.trim() && !loading ? 'すべての要確認案件を処理しました。' : '左側から対応依頼を選択してください。'}</p>}</main>
     </div>
   </section>;

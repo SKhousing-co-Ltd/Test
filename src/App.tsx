@@ -75,7 +75,7 @@ type ContractDraft = Omit<Contract, 'id' | 'updatedAt'>;
 
 type LeaseContractRow = {
   lease_contract_id: string;
-  contract_status: 'draft' | 'active' | 'terminated' | 'expired';
+  contract_status: 'draft' | 'scheduled' | 'active' | 'terminated' | 'expired' | 'cancelled';
   contract_type: string | null;
   contract_start_date: string | null;
   contract_end_date: string | null;
