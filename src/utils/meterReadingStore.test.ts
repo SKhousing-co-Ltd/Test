@@ -3,7 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { computeMonth, contractItemBillable, loadConfirmedAmounts, loadMeterInvoiceData, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
+import { computeMonth, confirmedInvoicePeriod, contractItemBillable, loadConfirmedAmounts, loadMeterInvoiceData, meterCodeProblems, saveMeterReading, type MeterReadingSnapshot } from './meterReadingStore.ts';
+
+test('月別表示の確定水道代は対象月ごとに独立した期間を使う', () => {
+  const ninth = confirmedInvoicePeriod({ serviceMonth: '2026-09-01', periodStart: null, periodEnd: null }, 'monthly_lines');
+  const tenth = confirmedInvoicePeriod({ serviceMonth: '2026-10-01', periodStart: null, periodEnd: null }, 'monthly_lines');
+  assert.deepEqual(ninth, { start: '2026-09-01', end: '2026-09-30' });
+  assert.deepEqual(tenth, { start: '2026-10-01', end: '2026-10-31' });
+  assert.deepEqual(confirmedInvoicePeriod({ serviceMonth: '2026-09-01', periodStart: '2026-09-12', periodEnd: '2026-11-11' }, 'period_total'), { start: '2026-09-12', end: '2026-11-11' });
+});
 
 test('対象期間列が未適用でも確定明細を読み込める', async () => {
   const selections: string[] = [];

@@ -15,6 +15,17 @@ test('storage rent is billed as warehouse fee and a storage-only tenant has ware
 
 const meterLine = (patch: Partial<MeterLine> = {}): MeterLine => ({ lineItemId: 'electricity', name: '電気代', chargeType: '電気代', invoiceNo: 1, usage: 0, unit: 'kWh', unitPrice: 30, amount: 0, periodPatternId: 'monthly', note: '', isMeterCalculated: true, ...patch });
 
+test('同じ水道項目の9月分と10月分は別々の請求行にする', () => {
+  const lines = aggregateMeterLines([
+    meterLine({ lineItemId: 'water', name: '水道代', chargeType: '水道代', periodPatternId: 'kanameter-period:water:2026-09-01:2026-09-30', usage: 59, amount: 37406 }),
+    meterLine({ lineItemId: 'water', name: '水道代', chargeType: '水道代', periodPatternId: 'kanameter-period:water:2026-10-01:2026-10-31', usage: 44, amount: 27896 }),
+  ]);
+  assert.deepEqual(lines.map((line) => [line.periodPatternId, line.amount]), [
+    ['kanameter-period:water:2026-09-01:2026-09-30', 37406],
+    ['kanameter-period:water:2026-10-01:2026-10-31', 27896],
+  ]);
+});
+
 test('同じ請求明細項目の検針計算と定額を1行にまとめ、単価を非表示にする', () => {
   const result = aggregateMeterLines([
     meterLine({ usage: 100, unitPrice: 30, amount: 3000 }),

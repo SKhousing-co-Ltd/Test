@@ -813,6 +813,15 @@ export type ConfirmedAmount = {
   invoiceTagId: string | null; invoiceTagName: string | null;
 };
 
+export function confirmedInvoicePeriod(row: Pick<ConfirmedAmount, 'serviceMonth' | 'periodStart' | 'periodEnd'>, displayUnit: string | undefined): { start: string | null; end: string | null } {
+  if (displayUnit === 'monthly_lines' && row.serviceMonth) {
+    const year = Number(row.serviceMonth.slice(0, 4));
+    const month = Number(row.serviceMonth.slice(5, 7));
+    return { start: `${year}-${String(month).padStart(2, '0')}-01`, end: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
+  }
+  return { start: row.periodStart, end: row.periodEnd };
+}
+
 export async function loadConfirmedAmounts(client: SupabaseClient, assetId: string, year: number, month: number): Promise<ConfirmedAmount[]> {
   const columns = 'meter_reading_contract_id, settlement_lease_contract_unit_id, tenant_id, tenant_name, row_no, invoice_number, category, source_kind, source_id, source_name, asset_billing_line_item_id, line_item_name, usage_amount, usage_unit, unit_price, show_unit_price_on_invoice, show_usage_on_invoice, amount, service_month, line_sequence, invoice_tag_id, invoice_tag_name';
   const query = (select: string) => client.from('meter_reading_confirmed_amount').select(select)
@@ -877,7 +886,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
     const [confirmed, subItemResult, surchargeResult, contractTermResult, billingTermResult, contractUnitResult, billingUnitResult, contractBillingResult, categoryResult] = await Promise.all([
       loadConfirmedAmounts(client, assetId, year, month),
       client.from('asset_meter_sub_item')
-        .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, asset_meter_date_setting_id, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
+        .select('asset_meter_sub_item_id, category, sub_item_kind, sort_order, billing_period_pattern_id, asset_meter_date_setting_id, invoice_display_unit, show_unit_price_on_invoice, show_usage_on_invoice, is_monthly_fixed')
         .eq('asset_id', assetId),
       client.from('asset_meter_surcharge')
         .select('asset_meter_surcharge_id, category, billing_period_pattern_id, asset_meter_date_setting_id')
@@ -953,6 +962,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
       const basic = row.sourceKind === 'subItem' && row.unitPrice === null && !row.usage;
       const showUsageOnInvoice = row.showUsageOnInvoice && (term?.show_usage_on_invoice ?? subItem?.show_usage_on_invoice) !== false;
       const showUnitPriceOnInvoice = row.showUnitPriceOnInvoice && (term?.show_unit_price_on_invoice ?? subItem?.show_unit_price_on_invoice) !== false;
+      const confirmedPeriod = confirmedInvoicePeriod(row, subItem?.invoice_display_unit);
       return {
         meterReadingContractId: row.meterReadingContractId,
         settlementUnitId: row.settlementUnitId,
@@ -962,7 +972,7 @@ export async function loadMeterInvoiceData(client: SupabaseClient, assetId: stri
         unitPrice: row.sourceKind === 'surcharge' || !showUnitPriceOnInvoice ? null : row.unitPrice,
         amount: row.amount,
         periodPatternId: subItem?.billing_period_pattern_id ?? surcharge?.billing_period_pattern_id ?? '',
-        periodStart: row.periodStart, periodEnd: row.periodEnd,
+        periodStart: confirmedPeriod.start, periodEnd: confirmedPeriod.end,
         periodMeterDates: (subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id)
           ? { current: customDates.get(`${subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id}:${billingMonth}`) ?? '', previous: customDates.get(`${subItem?.asset_meter_date_setting_id ?? surcharge?.asset_meter_date_setting_id}:${comparisonByCategory[row.category]}`) ?? '' }
           : undefined,
